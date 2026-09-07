@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 #[cfg(target_os = "macos")]
-use cocoa::appkit::{NSApp, NSColor, NSScreen, NSWindowStyleMask};
+use cocoa::appkit::{NSApp, NSBackingStoreBuffered, NSColor, NSScreen, NSWindow, NSWindowStyleMask};
 #[cfg(target_os = "macos")]
 use cocoa::base::{id, nil, NO, YES};
 #[cfg(target_os = "macos")]
@@ -180,6 +180,16 @@ const STT_OPTIONS: &[(&str, &str)] = &[
     ("OpenAI Whisper (Cloud)", "openai"),
 ];
 
+#[cfg(target_os = "macos")]
+const LLM_PROV_OPTIONS: &[(&str, &str)] = &[
+    ("Apple Intelligence (Built-in 3B / No Download Needed)", "apple"),
+    ("NVIDIA Build (Free Tier)", "nvidia"),
+    ("Groq LPU (Ultra-Fast)", "groq"),
+    ("OpenAI (GPT-4o)", "openai"),
+    ("None (Disabled / Instant Mode)", "none"),
+];
+
+#[cfg(not(target_os = "macos"))]
 const LLM_PROV_OPTIONS: &[(&str, &str)] = &[
     ("NVIDIA Build (Free Tier)", "nvidia"),
     ("Groq LPU (Ultra-Fast)", "groq"),
@@ -187,14 +197,52 @@ const LLM_PROV_OPTIONS: &[(&str, &str)] = &[
     ("None (Disabled / Instant Mode)", "none"),
 ];
 
-const MODEL_OPTIONS: &[(&str, &str)] = &[
-    ("Llama 3.2 11B Vision Instruct (NVIDIA Default)", "meta/llama-3.2-11b-vision-instruct"),
-    ("Llama 3.1 8B Instruct (Lightweight & Fast)", "meta/llama-3.1-8b-instruct"),
-    ("Llama 3.3 70B Instruct (High Accuracy)", "meta/llama-3.3-70b-instruct"),
-    ("Llama 3.3 70B Versatile (Groq)", "llama-3.3-70b-versatile"),
-    ("GPT-4o Mini (OpenAI)", "gpt-4o-mini"),
-    ("GPT-4o (OpenAI High Accuracy)", "gpt-4o"),
-];
+fn get_models_for_provider(provider: &str) -> &'static [(&'static str, &'static str)] {
+    match provider {
+        "apple" => &[
+            ("Apple Foundation Model (Built-in 3B / Native macOS - No Download)", "apple-fm-3b"),
+        ],
+        "groq" => &[
+            ("Llama 3.3 70B Versatile (Groq)", "llama-3.3-70b-versatile"),
+            ("Llama 3.1 8B Instant (Groq Ultra-Fast)", "llama-3.1-8b-instant"),
+        ],
+        "openai" => &[
+            ("GPT-4o Mini (OpenAI)", "gpt-4o-mini"),
+            ("GPT-4o (OpenAI High Accuracy)", "gpt-4o"),
+        ],
+        "none" => &[
+            ("None (AI Post-Processing Disabled)", "none"),
+        ],
+        _ => &[
+            ("Llama 3.2 11B Vision Instruct (NVIDIA Default)", "meta/llama-3.2-11b-vision-instruct"),
+            ("Llama 3.1 8B Instruct (Lightweight & Fast)", "meta/llama-3.1-8b-instruct"),
+            ("Llama 3.3 70B Instruct (High Accuracy)", "meta/llama-3.3-70b-instruct"),
+        ],
+    }
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn populate_model_popup(popup: cocoa::base::id, provider_val: &str, current_model: &str) {
+    let () = msg_send![popup, removeAllItems];
+    let models = get_models_for_provider(provider_val);
+
+    for &(title, _) in models {
+        let ns_str = NSString::alloc(cocoa::base::nil).init_str(title);
+        let () = msg_send![popup, addItemWithTitle: ns_str];
+    }
+
+    let selected_title = models
+        .iter()
+        .find(|(_, val)| *val == current_model)
+        .map(|(t, _)| *t)
+        .unwrap_or(models[0].0);
+
+    let sel_ns = NSString::alloc(cocoa::base::nil).init_str(selected_title);
+    let () = msg_send![popup, selectItemWithTitle: sel_ns];
+
+    let is_interactive = provider_val != "apple" && provider_val != "none";
+    let () = msg_send![popup, setEnabled: if is_interactive { cocoa::base::YES } else { cocoa::base::NO }];
+}
 
 /// Helper to get friendly display name for a hotkey string
 fn get_hotkey_display_name(hotkey_str: &str) -> String {
@@ -257,13 +305,13 @@ pub fn open_settings_window() {
                 | NSWindowStyleMask::NSMiniaturizableWindowMask;
 
             let win: id = msg_send![class!(NSWindow), alloc];
-            let win: id = msg_send![
-                win,
-                initWithContentRect: rect
-                styleMask: style_mask
-                backing: 2
-                defer: NO
-            ];
+            let win = win.initWithContentRect_styleMask_backing_defer_(
+                rect,
+                style_mask,
+                NSBackingStoreBuffered,
+                NO,
+            );
+            let () = msg_send![win, setReleasedWhenClosed: NO];
 
             let title = NSString::alloc(nil).init_str("Keryx Settings");
             let () = msg_send![win, setTitle: title];
@@ -430,13 +478,13 @@ pub fn open_settings_window() {
             let lbl_m = create_field_label("AI Model:", 16.0, 32.0, 130.0);
             let () = msg_send![card2, addSubview: lbl_m];
 
-            let model_titles: Vec<&str> = MODEL_OPTIONS.iter().map(|(t, _)| *t).collect();
-            let selected_model_title = MODEL_OPTIONS
+            let popup_model = create_popup_button(&[], "", 140.0, 28.0, 344.0, 28.0);
+            let raw_lp_val = LLM_PROV_OPTIONS
                 .iter()
-                .find(|(_, val)| *val == raw_model.as_str())
-                .map(|(t, _)| *t)
-                .unwrap_or(MODEL_OPTIONS[0].0);
-            let popup_model = create_popup_button(&model_titles, selected_model_title, 140.0, 28.0, 344.0, 28.0);
+                .find(|(_, val)| *val == raw_llm_prov.to_lowercase().as_str())
+                .map(|(_, val)| *val)
+                .unwrap_or(LLM_PROV_OPTIONS[0].1);
+            populate_model_popup(popup_model, raw_lp_val, &raw_model);
             let () = msg_send![card2, addSubview: popup_model];
 
             // ── Card 3: API CREDENTIALS (y: 58.0, h: 186.0) ───────────────────
@@ -668,6 +716,83 @@ pub fn open_settings_window() {
                 }
             });
 
+            // ── Interactive Processing Mode Dropdown Selection Handler ───────
+            let mode_p_for_action = mode_p.clone();
+            let lp_p_for_mode = lp_p.clone();
+            let model_p_for_mode = model_p.clone();
+            register_button_action(popup_mode, move || {
+                let mode_popup = mode_p_for_action.to_id();
+                let lp_popup = lp_p_for_mode.to_id();
+                let model_popup = model_p_for_mode.to_id();
+
+                let selected_mode = get_popup_selected_title(mode_popup);
+                let is_ai = selected_mode.contains("AI Polish");
+
+                let () = msg_send![lp_popup, setEnabled: if is_ai { cocoa::base::YES } else { cocoa::base::NO }];
+                if is_ai {
+                    let selected_lp = get_popup_selected_title(lp_popup);
+                    let prov_val = LLM_PROV_OPTIONS
+                        .iter()
+                        .find(|(t, _)| *t == selected_lp)
+                        .map(|(_, val)| *val)
+                        .unwrap_or("apple");
+                    populate_model_popup(model_popup, prov_val, "");
+                } else {
+                    let () = msg_send![model_popup, setEnabled: cocoa::base::NO];
+                }
+            });
+
+            // ── Interactive Speech Engine Dropdown Selection Handler ─────────
+            let stt_p_for_action = stt_p.clone();
+            let local_model_p_for_stt = local_model_p.clone();
+            let dl_btn_p_for_stt = dl_btn_p.clone();
+            let model_status_p_for_stt = model_status_p.clone();
+            register_button_action(popup_stt, move || {
+                let stt_popup = stt_p_for_action.to_id();
+                let local_popup = local_model_p_for_stt.to_id();
+                let dl_btn = dl_btn_p_for_stt.to_id();
+                let status_lbl = model_status_p_for_stt.to_id();
+
+                let selected_stt = get_popup_selected_title(stt_popup);
+                let stt_val = STT_OPTIONS
+                    .iter()
+                    .find(|(t, _)| *t == selected_stt)
+                    .map(|(_, val)| *val)
+                    .unwrap_or("auto");
+
+                if stt_val == "local" || stt_val == "auto" {
+                    let () = msg_send![local_popup, setEnabled: cocoa::base::YES];
+                    let selected_lm = get_popup_selected_title(local_popup);
+                    if let Some(m_info) = crate::model_downloader::find_model_info(&selected_lm) {
+                        let is_inst = crate::model_downloader::is_model_installed(m_info.filename);
+                        let () = msg_send![dl_btn, setEnabled: if is_inst { cocoa::base::NO } else { cocoa::base::YES }];
+                        let () = msg_send![dl_btn, setTitle: NSString::alloc(cocoa::base::nil).init_str(if is_inst { "Installed" } else { "Download" })];
+                        let msg = if is_inst { "✓ Model ready on disk" } else { "⚠️ Model not downloaded on disk" };
+                        set_text(status_lbl, msg);
+                    }
+                } else {
+                    let () = msg_send![local_popup, setEnabled: cocoa::base::NO];
+                    let () = msg_send![dl_btn, setEnabled: cocoa::base::NO];
+                    set_text(status_lbl, "✓ Cloud STT active (No local model required)");
+                }
+            });
+
+            // ── Interactive LLM Provider Dropdown Selection Handler ──────────
+            let lp_p_for_action = lp_p.clone();
+            let model_p_for_action = model_p.clone();
+            register_button_action(popup_lp, move || {
+                let lp_popup = lp_p_for_action.to_id();
+                let model_popup = model_p_for_action.to_id();
+                let selected_lp_title = get_popup_selected_title(lp_popup);
+                let prov_val = LLM_PROV_OPTIONS
+                    .iter()
+                    .find(|(t, _)| *t == selected_lp_title)
+                    .map(|(_, val)| *val)
+                    .unwrap_or("apple");
+
+                populate_model_popup(model_popup, prov_val, "");
+            });
+
             // ── Interactive "Capture Key..." Click Handler ───────────────────
             let hk_arc_for_record = current_hk_val_arc.clone();
             register_button_action(btn_record, move || {
@@ -729,6 +854,7 @@ pub fn open_settings_window() {
                     let () = msg_send![class!(NSEvent), removeMonitor: m.to_id()];
                 }
                 let () = msg_send![win_p.to_id(), close];
+                *CURRENT_WINDOW.lock() = None;
             });
 
             // Save & Apply Action
@@ -790,11 +916,18 @@ pub fn open_settings_window() {
                     }
                 }
 
-                let model_val = MODEL_OPTIONS
+                let selected_models = get_models_for_provider(lp_val);
+                let model_val = selected_models
                     .iter()
                     .find(|(t, _)| *t == selected_model_title)
                     .map(|(_, val)| *val)
-                    .unwrap_or("meta/llama-3.2-11b-vision-instruct");
+                    .unwrap_or_else(|| {
+                        if !selected_models.is_empty() {
+                            selected_models[0].1
+                        } else {
+                            "meta/llama-3.2-11b-vision-instruct"
+                        }
+                    });
 
                 let mut updates = HashMap::new();
                 let hotkey_saved = hotkey_val.clone();
@@ -815,6 +948,7 @@ pub fn open_settings_window() {
                     crate::macos_hotkey::cgeventtap::update_hotkey_str(&hotkey_saved);
                     set_text(status_p.to_id(), "✓ Saved & hotkey updated!");
                     let () = msg_send![win_p.to_id(), close];
+                    *CURRENT_WINDOW.lock() = None;
                 }
             });
 
