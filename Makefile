@@ -109,20 +109,23 @@ install: build
 	@echo "[✓] Installed to $(INSTALL)/$(APP_NAME)"
 
 # ── Package into standalone macOS .app bundle ────────────────────────────────
+# ── Package into standalone macOS .app bundle ────────────────────────────────
 app: build
-	@echo "Creating Keryx.app bundle..."
-	@rm -rf Keryx.app
-	@mkdir -p Keryx.app/Contents/MacOS
-	@mkdir -p Keryx.app/Contents/Resources
-	@cp $(BIN) Keryx.app/Contents/MacOS/keryx
-	@cp assets/AppIcon.icns Keryx.app/Contents/Resources/AppIcon.icns 2>/dev/null || true
-	@chmod 755 Keryx.app/Contents/MacOS/keryx
-	@printf "APPL????" > Keryx.app/Contents/PkgInfo
-	@printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n    <key>CFBundleExecutable</key>\n    <string>keryx</string>\n    <key>CFBundleIdentifier</key>\n    <string>com.keryx.app</string>\n    <key>CFBundleName</key>\n    <string>Keryx</string>\n    <key>CFBundleIconFile</key>\n    <string>AppIcon</string>\n    <key>CFBundlePackageType</key>\n    <string>APPL</string>\n    <key>CFBundleShortVersionString</key>\n    <string>1.0.0</string>\n    <key>LSUIElement</key>\n    <true/>\n    <key>NSMicrophoneUsageDescription</key>\n    <string>Keryx needs microphone access for voice dictation.</string>\n    <key>NSAccessibilityUsageDescription</key>\n    <string>Keryx needs accessibility access to listen for the dictation hotkey and paste transcribed text.</string>\n</dict>\n</plist>\n' > Keryx.app/Contents/Info.plist
-	@chmod -R 755 Keryx.app
-	@find Keryx.app -name "._*" -delete 2>/dev/null || true
-	@xattr -cr Keryx.app 2>/dev/null || true
-	@codesign --force --deep --sign - --identifier "com.keryx.app" --requirements '=designated => identifier "com.keryx.app"' Keryx.app 2>/dev/null || true
+	@echo "Creating Keryx.app bundle (staged on APFS)..."
+	@rm -rf /tmp/Keryx.app Keryx.app
+	@mkdir -p /tmp/Keryx.app/Contents/MacOS
+	@mkdir -p /tmp/Keryx.app/Contents/Resources
+	@cp $(BIN) /tmp/Keryx.app/Contents/MacOS/keryx
+	@cp assets/AppIcon.icns /tmp/Keryx.app/Contents/Resources/AppIcon.icns 2>/dev/null || true
+	@chmod 755 /tmp/Keryx.app/Contents/MacOS/keryx
+	@printf "APPL????" > /tmp/Keryx.app/Contents/PkgInfo
+	@printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n    <key>CFBundleExecutable</key>\n    <string>keryx</string>\n    <key>CFBundleIdentifier</key>\n    <string>com.keryx.app</string>\n    <key>CFBundleName</key>\n    <string>Keryx</string>\n    <key>CFBundleIconFile</key>\n    <string>AppIcon</string>\n    <key>CFBundlePackageType</key>\n    <string>APPL</string>\n    <key>CFBundleShortVersionString</key>\n    <string>1.0.0</string>\n    <key>LSUIElement</key>\n    <true/>\n    <key>NSMicrophoneUsageDescription</key>\n    <string>Keryx needs microphone access for voice dictation.</string>\n    <key>NSAccessibilityUsageDescription</key>\n    <string>Keryx needs accessibility access to listen for the dictation hotkey and paste transcribed text.</string>\n</dict>\n</plist>\n' > /tmp/Keryx.app/Contents/Info.plist
+	@chmod -R 755 /tmp/Keryx.app
+	@xattr -cr /tmp/Keryx.app 2>/dev/null || true
+	@codesign --force --deep -s - -r='designated => identifier "com.keryx.app"' /tmp/Keryx.app
+	@codesign -v --verbose=2 /tmp/Keryx.app
+	@cp -R /tmp/Keryx.app ./Keryx.app 2>/dev/null || true
+	@echo "[✓] Standalone bundle created: Keryx.app (signed with stable designated requirement)"
 
 # ── Install to /Applications ──────────────────────────────────────────────────
 install-app: app
@@ -131,9 +134,10 @@ install-app: app
 	@sleep 1
 	@rm -f /tmp/keryx_lockfile.lock 2>/dev/null || true
 	@rm -rf /Applications/Keryx.app
-	@cp -R Keryx.app /Applications/Keryx.app
+	@cp -R /tmp/Keryx.app /Applications/Keryx.app
 	@xattr -cr /Applications/Keryx.app 2>/dev/null || true
-	@codesign --force --deep --sign - --identifier "com.keryx.app" --requirements '=designated => identifier "com.keryx.app"' /Applications/Keryx.app 2>/dev/null || true
+	@codesign --force --deep -s - -r='designated => identifier "com.keryx.app"' /Applications/Keryx.app
+	@codesign -v --verbose=2 /Applications/Keryx.app
 	@echo "[✓] Installed to /Applications/Keryx.app"
 	@echo ""
 	@echo "  → Launch: open /Applications/Keryx.app"
@@ -141,6 +145,16 @@ install-app: app
 	@echo ""
 	@open /Applications/Keryx.app
 	@echo "[✓] Keryx launched — look for the soundwave icon in your menu bar."
+
+# ── Permissions Reset ────────────────────────────────────────────────────────
+fix-permissions:
+	@echo "Resetting stale macOS Accessibility, Input Monitoring & Microphone permissions..."
+	@pkill -9 keryx 2>/dev/null || true
+	@tccutil reset Accessibility com.keryx.app 2>/dev/null || true
+	@tccutil reset ListenEvent com.keryx.app 2>/dev/null || true
+	@tccutil reset Microphone com.keryx.app 2>/dev/null || true
+	@echo "[✓] Cleared stale TCC permissions for com.keryx.app."
+	@echo "    When Keryx launches, enable it in System Settings → Privacy & Security → Accessibility."
 
 # ── Clean ─────────────────────────────────────────────────────────────────────
 clean:

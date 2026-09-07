@@ -1,27 +1,12 @@
-/// Production-grade macOS global event tap using CGEventTap + CFRunLoop.
+/// Production-grade macOS global hotkey listener using Cocoa NSEvent monitors.
 #[cfg(target_os = "macos")]
 #[allow(dead_code)]
 pub mod cgeventtap {
+    use cocoa::base::id;
+    use objc::{class, msg_send, sel, sel_impl};
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicPtr, Ordering};
 
-    type CGEventType = u32;
-    type CGEventMask = u64;
-    type CGKeyCode   = u16;
-
-    const K_CG_EVENT_KEY_DOWN:        CGEventType = 10;
-    const K_CG_EVENT_KEY_UP:          CGEventType = 11;
-    const K_CG_EVENT_FLAGS_CHANGED:   CGEventType = 12;
-    const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: CGEventType = 0xFFFFFFFE;
-    const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: CGEventType = 0xFFFFFFFF;
-
-    const K_CG_SESSION_EVENT_TAP:     u32 = 1;
-    const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
-    const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
-
-    const K_CG_KEY_DOWN_MASK:         CGEventMask = 1 << K_CG_EVENT_KEY_DOWN;
-    const K_CG_KEY_UP_MASK:           CGEventMask = 1 << K_CG_EVENT_KEY_UP;
-    const K_CG_FLAGS_CHANGED_MASK:    CGEventMask = 1 << K_CG_EVENT_FLAGS_CHANGED;
+    type CGKeyCode = u16;
 
     // macOS Virtual Key Codes
     pub const KVK_RIGHT_OPTION:  CGKeyCode = 61;
@@ -34,34 +19,12 @@ pub mod cgeventtap {
     pub const KVK_CAPS_LOCK:     CGKeyCode = 57;
     pub const KVK_ESCAPE:        CGKeyCode = 53;
 
-    type MachPort      = *mut c_void;
-    type CFRunLoopSrc  = *mut c_void;
-    type CFRunLoopRef  = *mut c_void;
-    type CFStringRef   = *const c_void;
-    type CGEventRef    = *mut c_void;
-
-    pub type CGEventCb =
-        unsafe extern "C" fn(*mut c_void, CGEventType, CGEventRef, *mut c_void) -> CGEventRef;
-
-    #[link(name = "CoreGraphics", kind = "framework")]
-    extern "C" {
-        fn CGEventTapCreate(
-            tap: u32, place: u32, opts: u32,
-            mask: CGEventMask, cb: CGEventCb, ud: *mut c_void,
-        ) -> MachPort;
-        fn CGEventTapEnable(tap: MachPort, enable: bool);
-        fn CGEventGetIntegerValueField(ev: CGEventRef, field: u32) -> i64;
-        fn CGEventGetFlags(ev: CGEventRef) -> u64;
-    }
+    type CFRunLoopRef = *mut c_void;
 
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
-        fn CFMachPortCreateRunLoopSource(alloc: *mut c_void, tap: MachPort, order: i32) -> CFRunLoopSrc;
-        fn CFRunLoopGetCurrent() -> CFRunLoopRef;
         fn CFRunLoopGetMain() -> CFRunLoopRef;
-        fn CFRunLoopAddSource(rl: CFRunLoopRef, src: CFRunLoopSrc, mode: CFStringRef);
         fn CFRunLoopWakeUp(rl: CFRunLoopRef);
-        static kCFRunLoopCommonModes: CFStringRef;
     }
 
     #[link(name = "ApplicationServices", kind = "framework")]
@@ -97,16 +60,6 @@ pub mod cgeventtap {
             }
         }
     }
-
-    const KEYCODE_FIELD: u32 = 9;
-
-    // Official macOS CGEventFlags masks (CGEventTypes.h)
-    const CG_FLAG_ALPHA_SHIFT:  u64 = 0x00010000; // Caps Lock
-    const CG_FLAG_SHIFT:        u64 = 0x00020000; // Shift
-    const CG_FLAG_CONTROL:      u64 = 0x00040000; // Control
-    const CG_FLAG_ALTERNATE:    u64 = 0x00080000; // Option / Alt
-    const CG_FLAG_COMMAND:      u64 = 0x00100000; // Command
-    const CG_FLAG_SECONDARY_FN: u64 = 0x00800000; // Fn
 
     pub fn keycode_to_name(keycode: u16) -> &'static str {
         match keycode {
@@ -241,7 +194,6 @@ pub mod cgeventtap {
         }
     }
 
-    static GLOBAL_TAP_PORT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
     static TAP_STATE: std::sync::OnceLock<TapState> = std::sync::OnceLock::new();
 
     pub struct TapState {
@@ -267,74 +219,96 @@ pub mod cgeventtap {
         update_hotkey_keycodes(keys);
     }
 
-    unsafe extern "C" fn event_tap_callback(
-        _proxy: *mut c_void,
-        etype: CGEventType,
-        event: CGEventRef,
-        userdata: *mut c_void,
-    ) -> CGEventRef {
-        // Auto-recover if macOS disabled tap
-        if etype == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT || etype == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT {
-            let port = GLOBAL_TAP_PORT.load(Ordering::SeqCst);
-            if !port.is_null() {
-                CGEventTapEnable(port, true);
-                println!("[hotkey] Tap re-enabled after timeout");
-            }
-            return event;
+    unsafe fn handle_ns_event(event: id, state: &TapState) {
+        if event.is_null() {
+            return;
         }
-
-        let state = if !userdata.is_null() {
-            &*(userdata as *const TapState)
-        } else if let Some(s) = TAP_STATE.get() {
-            s
-        } else {
-            return event;
-        };
-
-        let keycode = CGEventGetIntegerValueField(event, KEYCODE_FIELD) as CGKeyCode;
-        let flags = CGEventGetFlags(event);
+        let etype: u64 = msg_send![event, type];
+        let keycode: u16 = msg_send![event, keyCode];
+        let flags: u64 = msg_send![event, modifierFlags];
         let keycodes_guard = state.keycodes.read();
         let is_hotkey = keycodes_guard.contains(&keycode);
 
-        if is_hotkey || keycode == KVK_ESCAPE || etype == K_CG_EVENT_FLAGS_CHANGED {
-            println!("[hotkey-event] etype={} keycode={} is_hotkey={} flags=0x{:08x} match_keys={:?}",
-                etype, keycode, is_hotkey, flags, *keycodes_guard);
-        }
-
         match etype {
-            K_CG_EVENT_KEY_DOWN => {
-                if keycode == KVK_ESCAPE {
+            10 => { // NSKeyDown
+                if keycode == 53 {
                     (state.tx_key)(crate::AppEvent::Cancel);
                 } else if is_hotkey {
                     fire_press(state);
                 }
             }
-            K_CG_EVENT_KEY_UP if is_hotkey => fire_release(state),
-
-            K_CG_EVENT_FLAGS_CHANGED if is_hotkey => {
-                let pressed = match keycode {
-                    KVK_RIGHT_OPTION | KVK_OPTION       => (flags & CG_FLAG_ALTERNATE) != 0,
-                    KVK_RIGHT_SHIFT  | KVK_SHIFT        => (flags & CG_FLAG_SHIFT) != 0,
-                    KVK_RIGHT_CONTROL| KVK_CONTROL      => (flags & CG_FLAG_CONTROL) != 0,
-                    55 | 54                             => (flags & CG_FLAG_COMMAND) != 0,
-                    KVK_CAPS_LOCK                       => (flags & CG_FLAG_ALPHA_SHIFT) != 0,
-                    KVK_FUNCTION                        => (flags & CG_FLAG_SECONDARY_FN) != 0,
-                    _                                   => (flags & (CG_FLAG_ALTERNATE | CG_FLAG_SHIFT | CG_FLAG_CONTROL | CG_FLAG_COMMAND)) != 0,
-                };
-                let cur_held = *state.key_held.lock();
-                if pressed && !cur_held {
-                    fire_press(state);
-                } else if !pressed && cur_held {
+            11 => { // NSKeyUp
+                if is_hotkey {
                     fire_release(state);
+                }
+            }
+            12 => { // NSFlagsChanged
+                let mut is_matched = false;
+                let mut pressed = false;
+
+                for &kc in keycodes_guard.iter() {
+                    match kc {
+                        KVK_RIGHT_OPTION | KVK_OPTION => {
+                            if keycode == kc || keycode == KVK_RIGHT_OPTION || keycode == KVK_OPTION {
+                                is_matched = true;
+                                pressed = (flags & (1 << 19)) != 0; // NSEventModifierFlagOption
+                            }
+                        }
+                        KVK_RIGHT_SHIFT | KVK_SHIFT => {
+                            if keycode == kc || keycode == KVK_RIGHT_SHIFT || keycode == KVK_SHIFT {
+                                is_matched = true;
+                                pressed = (flags & (1 << 17)) != 0; // NSEventModifierFlagShift
+                            }
+                        }
+                        KVK_RIGHT_CONTROL | KVK_CONTROL => {
+                            if keycode == kc || keycode == KVK_RIGHT_CONTROL || keycode == KVK_CONTROL {
+                                is_matched = true;
+                                pressed = (flags & (1 << 18)) != 0; // NSEventModifierFlagControl
+                            }
+                        }
+                        55 | 54 => {
+                            if keycode == 55 || keycode == 54 {
+                                is_matched = true;
+                                pressed = (flags & (1 << 20)) != 0; // NSEventModifierFlagCommand
+                            }
+                        }
+                        KVK_FUNCTION => {
+                            if keycode == KVK_FUNCTION {
+                                is_matched = true;
+                                pressed = (flags & (1 << 23)) != 0; // NSEventModifierFlagFunction
+                            }
+                        }
+                        KVK_CAPS_LOCK => {
+                            if keycode == KVK_CAPS_LOCK {
+                                is_matched = true;
+                                pressed = (flags & (1 << 16)) != 0; // NSEventModifierFlagCapsLock
+                            }
+                        }
+                        _ => {}
+                    }
+                    if is_matched {
+                        break;
+                    }
+                }
+
+                if is_matched {
+                    if pressed {
+                        fire_press(state);
+                    } else {
+                        fire_release(state);
+                    }
                 }
             }
             _ => {}
         }
-        event
     }
 
     fn fire_press(state: &TapState) {
         let mut held = state.key_held.lock();
+        if *held {
+            // Prevent repeated firing from keyboard auto-repeat on held non-modifier keys
+            return;
+        }
         *held = true;
         let double = {
             let last = state.last_release.lock();
@@ -352,78 +326,48 @@ pub mod cgeventtap {
 
     fn fire_release(state: &TapState) {
         let mut held = state.key_held.lock();
+        if !*held {
+            return;
+        }
         *held = false;
         *state.last_release.lock() = Some(std::time::Instant::now());
         println!("[hotkey] Release detected");
         (state.tx_key)(crate::AppEvent::HotkeyRelease);
     }
 
-    /// Synchronously install CGEventTap on the current (main) thread.
-    /// If accessibility is missing, fall back to background poller.
+    /// Install global and local NSEvent monitors across macOS.
+    /// This captures hotkey events both when other apps are focused and when Keryx is focused.
     pub fn install(state: TapState) {
         let _ = TAP_STATE.set(state);
-        let state_ref = TAP_STATE.get().expect("TapState initialized");
-        let state_ptr = state_ref as *const TapState as *mut c_void;
-        let mask = K_CG_KEY_DOWN_MASK | K_CG_KEY_UP_MASK | K_CG_FLAGS_CHANGED_MASK;
 
-        unsafe {
-            let tap = CGEventTapCreate(
-                K_CG_SESSION_EVENT_TAP,
-                K_CG_HEAD_INSERT_EVENT_TAP,
-                K_CG_EVENT_TAP_OPTION_DEFAULT,
-                mask,
-                event_tap_callback,
-                state_ptr,
-            );
+        run_on_main_thread(move || unsafe {
+            let mask: u64 = (1 << 10) | (1 << 11) | (1 << 12); // NSKeyDown | NSKeyUp | NSFlagsChanged
+            let nsevent_cls = class!(NSEvent);
 
-            if !tap.is_null() {
-                GLOBAL_TAP_PORT.store(tap, Ordering::SeqCst);
-                let src = CFMachPortCreateRunLoopSource(std::ptr::null_mut(), tap, 0);
-                let rl = CFRunLoopGetCurrent();
-                CFRunLoopAddSource(rl, src, kCFRunLoopCommonModes);
-                CGEventTapEnable(tap, true);
-                println!("[hotkey] ✓ CGEventTap active on main RunLoop! Press Right Option to dictate.");
-                return;
-            }
-
-            eprintln!("[hotkey] ⚠️ CGEventTapCreate failed synchronously — starting background retry...");
-        }
-
-        // If direct install failed, poll in background
-        std::thread::spawn(move || {
-            loop {
-                if unsafe { AXIsProcessTrusted() } {
-                    println!("[hotkey] ✓ Accessibility granted — scheduling tap on main thread");
-                    break;
+            // 1. Global Monitor for all other active macOS applications
+            let global_block = block::ConcreteBlock::new(move |event: id| {
+                if let Some(s) = TAP_STATE.get() {
+                    handle_ns_event(event, s);
                 }
-                eprintln!("[hotkey] Waiting for Accessibility permission...");
-                std::thread::sleep(std::time::Duration::from_secs(1));
-            }
-
-            run_on_main_thread(move || unsafe {
-                let state_ref = TAP_STATE.get().expect("TapState initialized");
-                let state_ptr = state_ref as *const TapState as *mut c_void;
-                let tap = CGEventTapCreate(
-                    K_CG_SESSION_EVENT_TAP,
-                    K_CG_HEAD_INSERT_EVENT_TAP,
-                    K_CG_EVENT_TAP_OPTION_DEFAULT,
-                    mask,
-                    event_tap_callback,
-                    state_ptr,
-                );
-
-                if tap.is_null() {
-                    eprintln!("[hotkey] ❌ CGEventTapCreate retry failed.");
-                    return;
-                }
-
-                GLOBAL_TAP_PORT.store(tap, Ordering::SeqCst);
-                let src = CFMachPortCreateRunLoopSource(std::ptr::null_mut(), tap, 0);
-                let rl = CFRunLoopGetCurrent();
-                CFRunLoopAddSource(rl, src, kCFRunLoopCommonModes);
-                CGEventTapEnable(tap, true);
-                println!("[hotkey] ✓ CGEventTap active on main RunLoop! Press Right Option to dictate.");
             });
+            let global_block = global_block.copy();
+            let global_mon: id = msg_send![nsevent_cls, addGlobalMonitorForEventsMatchingMask: mask handler: &*global_block];
+
+            // 2. Local Monitor for Keryx's own UI windows
+            let local_block = block::ConcreteBlock::new(move |event: id| -> id {
+                if let Some(s) = TAP_STATE.get() {
+                    handle_ns_event(event, s);
+                }
+                event
+            });
+            let local_block = local_block.copy();
+            let _local_mon: id = msg_send![nsevent_cls, addLocalMonitorForEventsMatchingMask: mask handler: &*local_block];
+
+            if !global_mon.is_null() {
+                println!("[hotkey] ✓ Global + Local NSEvent monitors active across all macOS apps!");
+            } else {
+                eprintln!("[hotkey] ⚠️ addGlobalMonitorForEventsMatchingMask returned null. Ensure Accessibility is granted.");
+            }
         });
     }
 }
