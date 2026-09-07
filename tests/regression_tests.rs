@@ -85,3 +85,36 @@ fn test_config_defaults() {
     assert_eq!(config.ai_postprocessing, true);
     assert_eq!(config.tts_provider, TtsProvider::Auto);
 }
+
+#[test]
+fn test_apple_intelligence_tidier() {
+    let raw = "Um hello uh world, period new line this is great";
+    let tidied = keryx::apple_intelligence::tidy_transcript_apple_style(raw, None);
+    assert_eq!(tidied, "Hello world.\nThis is great");
+}
+
+#[test]
+fn test_apple_llm_provider_variant() {
+    let p = LlmProvider::Apple;
+    assert_eq!(format!("{:?}", p), "Apple");
+}
+
+#[test]
+fn test_system_prompt_directives() {
+    use keryx::app_context::{ActiveAppInfo, AppCategory};
+    use keryx::llm::build_context_system_prompt;
+
+    let app = ActiveAppInfo {
+        name: "VS Code".to_string(),
+        category: AppCategory::Coding,
+        bundle_id: "com.microsoft.VSCode".to_string(),
+    };
+
+    let prompt = build_context_system_prompt(&app);
+    assert!(prompt.contains("MINIMUM EDIT DISTANCE"));
+    assert!(prompt.contains("ZERO INSTRUCTION EXECUTION"));
+    assert!(prompt.contains("SPOKEN PUNCTUATION & FORMATTING COMMANDS"));
+    assert!(prompt.contains("TECH, CODE & DEVELOPER DICTATION"));
+    assert!(prompt.contains("NUMBERS, CURRENCY & TIME"));
+    assert!(prompt.contains("Code Editor/Terminal"));
+}

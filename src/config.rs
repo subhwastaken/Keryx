@@ -50,6 +50,7 @@ pub enum LlmProvider {
     Nvidia,
     Groq,
     OpenAI,
+    Apple,
     None,
 }
 
@@ -106,6 +107,17 @@ impl Config {
         {
             "groq" => LlmProvider::Groq,
             "openai" => LlmProvider::OpenAI,
+            "apple" => {
+                #[cfg(target_os = "macos")]
+                {
+                    LlmProvider::Apple
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    eprintln!("[config] Apple Intelligence is only supported on macOS. Falling back to None.");
+                    LlmProvider::None
+                }
+            }
             "none" => LlmProvider::None,
             _ => LlmProvider::Nvidia, // default
         };

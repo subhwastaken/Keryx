@@ -1,4 +1,5 @@
 mod app_context;
+mod apple_intelligence;
 mod config;
 mod hud;
 mod hud_overlay;
@@ -13,6 +14,7 @@ mod smart_spacing;
 mod spoken_formatting;
 mod transcriber;
 mod tts;
+mod vad;
 
 use config::Config;
 use fs2::FileExt;
@@ -670,8 +672,35 @@ async fn process_audio(
                 }
             }
             Err(e) => {
-                println!("[llm] Notice (applying local filler filter): {e}");
-                llm::strip_filler_words(trimmed)
+                #[cfg(target_os = "macos")]
+                {
+                    if config.llm_provider != config::LlmProvider::Apple {
+                        println!("[llm] Notice: Primary LLM error ({e}). Attempting macOS Apple Intelligence fallback...");
+                        match llm::post_process_apple_fallback(trimmed).await {
+                            Ok(apple_text) => {
+                                let cleaned = apple_text.trim().to_string();
+                                if !cleaned.is_empty() {
+                                    println!("[llm] ✓ Polished with Apple Intelligence on-device fallback: {:?}", cleaned);
+                                    cleaned
+                                } else {
+                                    spoken_formatting::format_spoken_commands(&llm::strip_filler_words(trimmed))
+                                }
+                            }
+                            Err(apple_err) => {
+                                println!("[llm] Apple Intelligence fallback unavailable ({apple_err}), applying local filler filter.");
+                                spoken_formatting::format_spoken_commands(&llm::strip_filler_words(trimmed))
+                            }
+                        }
+                    } else {
+                        println!("[llm] Notice (applying local filler filter): {e}");
+                        spoken_formatting::format_spoken_commands(&llm::strip_filler_words(trimmed))
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    println!("[llm] Notice (applying local filler filter): {e}");
+                    spoken_formatting::format_spoken_commands(&llm::strip_filler_words(trimmed))
+                }
             }
         }
     };
@@ -692,7 +721,8 @@ async fn process_audio(
         }
     };
 
-    let text_to_paste = smart_spacing::apply_smart_spacing(final_text.trim(), preceding_char);
+    let deduped = smart_spacing::deduplicate_repeated_phrases(final_text.trim());
+    let text_to_paste = smart_spacing::apply_smart_spacing(&deduped, preceding_char);
     if text_to_paste.is_empty() {
         if session_ctrl.lock().current_session == session_id {
             hud_overlay.hide();
@@ -704,6 +734,14 @@ async fn process_audio(
     println!("[paste] Pasting clean text at cursor: {:?}", text_to_paste);
     if let Err(e) = paster::paste_text(&text_to_paste) {
         eprintln!("[paste] Paste error: {e}");
+        if session_ctrl.lock().current_session == session_id {
+            hud_overlay.update_text("⚠️ Permission needed");
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            if session_ctrl.lock().current_session == session_id {
+                hud_overlay.hide();
+            }
+        }
+        return;
     } else if let Some(last_ch) = text_to_paste.trim_end().chars().last() {
         let mut guard = LAST_PASTE_STATE.lock();
         *guard = Some((last_ch, std::time::Instant::now()));
@@ -814,13 +852,14 @@ fn setup_config_dir() {
 #[cfg(target_os = "macos")]
 fn check_and_prompt_accessibility() {
     use cocoa::base::{id, nil, YES};
-    use cocoa::foundation::{NSDictionary, NSString};
+    use cocoa::foundation::NSDictionary;
     use objc::{class, msg_send, sel, sel_impl};
 
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
         fn AXIsProcessTrustedWithOptions(options: id) -> bool;
         fn AXIsProcessTrusted() -> bool;
+        static kAXTrustedCheckOptionPrompt: id;
     }
 
     unsafe {
@@ -833,10 +872,9 @@ fn check_and_prompt_accessibility() {
 
         // Not trusted yet — prompt once
         println!("[Keryx] Requesting Accessibility permission (one-time prompt)...");
-        let key = NSString::alloc(nil).init_str("AXTrustedCheckOptionPrompt");
         let num_cls = class!(NSNumber);
         let val: id = msg_send![num_cls, numberWithBool: YES];
-        let dict = NSDictionary::dictionaryWithObject_forKey_(nil, val, key);
+        let dict = NSDictionary::dictionaryWithObject_forKey_(nil, val, kAXTrustedCheckOptionPrompt);
         let is_trusted = AXIsProcessTrustedWithOptions(dict);
         if is_trusted {
             println!("✓ Accessibility permission active.");
@@ -850,29 +888,24 @@ fn check_and_prompt_accessibility() {
 #[allow(unexpected_cfgs)]
 #[cfg(target_os = "macos")]
 fn check_and_prompt_microphone() {
-    use cocoa::foundation::NSString;
     use objc::{class, msg_send, sel, sel_impl};
 
     #[link(name = "AVFoundation", kind = "framework")]
-    extern "C" {}
+    extern "C" {
+        static AVMediaTypeAudio: cocoa::base::id;
+    }
 
     unsafe {
-        let media_type = NSString::alloc(cocoa::base::nil).init_str("soun"); // AVMediaTypeAudio
         let cls = class!(AVCaptureDevice);
+        let media_type = AVMediaTypeAudio;
         let status: i64 = msg_send![cls, authorizationStatusForMediaType: media_type];
         match status {
             3 => println!("✓ Microphone permission active."),
             0 => {
-                // Not determined — request
-                println!("[mic] Requesting microphone permission...");
-                let _: () = msg_send![cls, requestAccessForMediaType: media_type completionHandler: {
-                    // block — we just let it complete naturally
-                    let block: *mut std::ffi::c_void = std::ptr::null_mut();
-                    block
-                }];
+                println!("[mic] Microphone permission not determined yet (system will prompt on recording start).");
             }
             1 => println!("[mic] ⚠️ Microphone access RESTRICTED. Check MDM policy."),
-            2 => println!("[mic] ⚠️ Microphone access DENIED. Enable in System Settings → Privacy."),
+            2 => println!("[mic] ⚠️ Microphone access DENIED. Enable in System Settings → Privacy & Security → Microphone."),
             _ => println!("[mic] Microphone status: {}", status),
         }
     }

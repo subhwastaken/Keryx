@@ -1,4 +1,5 @@
 pub mod app_context;
+pub mod apple_intelligence;
 pub mod audio_feedback;
 pub mod config;
 pub mod hud;
