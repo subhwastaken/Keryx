@@ -123,17 +123,25 @@ impl Recorder {
         }
 
         // Downmix to mono and resample to target_sample_rate (16000 Hz)
-        let mut processed_samples = resample_and_downmix(
+        let processed_samples = resample_and_downmix(
             &captured_samples,
             native_sample_rate,
             self.target_sample_rate,
             native_channels,
         );
 
-        // Auto-gain normalize to boost quiet speech and whisper for high STT accuracy
-        normalize_audio_gain(&mut processed_samples);
+        // 1. Trim dead leading/trailing silence so Whisper does not hallucinate loops on empty padding
+        let trimmed = crate::vad::trim_silence(&processed_samples, self.target_sample_rate, 0.010);
+        let mut samples_to_encode = if trimmed.len() > (self.target_sample_rate as usize / 4) {
+            trimmed
+        } else {
+            processed_samples
+        };
 
-        let wav_bytes = encode_to_wav(&processed_samples, self.target_sample_rate, self.target_channels)?;
+        // 2. Auto-gain normalize to boost quiet speech and whisper for high STT accuracy
+        normalize_audio_gain(&mut samples_to_encode);
+
+        let wav_bytes = encode_to_wav(&samples_to_encode, self.target_sample_rate, self.target_channels)?;
         Ok(wav_bytes)
     }
 

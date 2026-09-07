@@ -16,15 +16,22 @@ mod macos_paster {
     type CGKeyCode = u16;
     type CGEventTapLocation = u32;
 
-    const K_CG_HID_EVENT_TAP: CGEventTapLocation = 0;
-    const K_CG_SESSION_EVENT_TAP: CGEventTapLocation = 1;
+    pub const K_CG_HID_EVENT_TAP: CGEventTapLocation = 0;
+    #[allow(dead_code)]
+    pub const K_CG_SESSION_EVENT_TAP: CGEventTapLocation = 1;
     const K_CG_EVENT_FLAG_MASK_COMMAND: u64 = 0x00100000;
     const KEY_V: CGKeyCode = 9;
     const KEY_C: CGKeyCode = 8;
     const KEY_BACKSPACE: CGKeyCode = 51;
 
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        pub fn AXIsProcessTrusted() -> bool;
+    }
+
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
+        fn CGEventSourceCreate(state_id: i32) -> CGEventSourceRef;
         fn CGEventCreateKeyboardEvent(
             source: CGEventSourceRef,
             virtual_key: CGKeyCode,
@@ -41,21 +48,28 @@ mod macos_paster {
 
     pub fn copy_cmd_c() -> Result<(), String> {
         unsafe {
-            let event_down = CGEventCreateKeyboardEvent(std::ptr::null_mut(), KEY_C, true);
+            let source = CGEventSourceCreate(0); // kCGEventSourceStateCombinedSessionState
+
+            let event_down = CGEventCreateKeyboardEvent(source, KEY_C, true);
             if event_down.is_null() {
+                if !source.is_null() { CFRelease(source as *const c_void); }
                 return Err("Failed to create CoreGraphics keydown event".to_string());
             }
             CGEventSetFlags(event_down, K_CG_EVENT_FLAG_MASK_COMMAND);
             CGEventPost(K_CG_HID_EVENT_TAP, event_down);
             CFRelease(event_down as *const c_void);
 
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            std::thread::sleep(std::time::Duration::from_millis(20));
 
-            let event_up = CGEventCreateKeyboardEvent(std::ptr::null_mut(), KEY_C, false);
+            let event_up = CGEventCreateKeyboardEvent(source, KEY_C, false);
             if !event_up.is_null() {
                 CGEventSetFlags(event_up, K_CG_EVENT_FLAG_MASK_COMMAND);
                 CGEventPost(K_CG_HID_EVENT_TAP, event_up);
                 CFRelease(event_up as *const c_void);
+            }
+
+            if !source.is_null() {
+                CFRelease(source as *const c_void);
             }
         }
         Ok(())
@@ -63,23 +77,32 @@ mod macos_paster {
 
     pub fn paste_cmd_v() -> Result<(), String> {
         unsafe {
-            // Post Cmd+V down ONCE to HID event tap (universal hardware queue)
-            let event_down = CGEventCreateKeyboardEvent(std::ptr::null_mut(), KEY_V, true);
+            if !AXIsProcessTrusted() {
+                return Err("Process does not have macOS Accessibility permission (AXIsProcessTrusted is false)".to_string());
+            }
+
+            let source = CGEventSourceCreate(0); // kCGEventSourceStateCombinedSessionState
+
+            let event_down = CGEventCreateKeyboardEvent(source, KEY_V, true);
             if event_down.is_null() {
+                if !source.is_null() { CFRelease(source as *const c_void); }
                 return Err("Failed to create CoreGraphics keydown event".to_string());
             }
             CGEventSetFlags(event_down, K_CG_EVENT_FLAG_MASK_COMMAND);
             CGEventPost(K_CG_HID_EVENT_TAP, event_down);
             CFRelease(event_down as *const c_void);
 
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            std::thread::sleep(std::time::Duration::from_millis(25));
 
-            // Post Cmd+V up ONCE
-            let event_up = CGEventCreateKeyboardEvent(std::ptr::null_mut(), KEY_V, false);
+            let event_up = CGEventCreateKeyboardEvent(source, KEY_V, false);
             if !event_up.is_null() {
                 CGEventSetFlags(event_up, K_CG_EVENT_FLAG_MASK_COMMAND);
                 CGEventPost(K_CG_HID_EVENT_TAP, event_up);
                 CFRelease(event_up as *const c_void);
+            }
+
+            if !source.is_null() {
+                CFRelease(source as *const c_void);
             }
         }
         Ok(())
@@ -90,12 +113,12 @@ mod macos_paster {
             unsafe {
                 let down = CGEventCreateKeyboardEvent(std::ptr::null_mut(), KEY_BACKSPACE, true);
                 if !down.is_null() {
-                    CGEventPost(K_CG_SESSION_EVENT_TAP, down);
+                    CGEventPost(K_CG_HID_EVENT_TAP, down);
                     CFRelease(down as *const c_void);
                 }
                 let up = CGEventCreateKeyboardEvent(std::ptr::null_mut(), KEY_BACKSPACE, false);
                 if !up.is_null() {
-                    CGEventPost(K_CG_SESSION_EVENT_TAP, up);
+                    CGEventPost(K_CG_HID_EVENT_TAP, up);
                     CFRelease(up as *const c_void);
                 }
             }
@@ -124,17 +147,27 @@ pub fn paste_text(text: &str) -> Result<(), String> {
         .map_err(|e| format!("Clipboard set error: {e}"))?;
 
     // Allow clipboard to propagate to OS window server
-    thread::sleep(Duration::from_millis(40));
+    thread::sleep(Duration::from_millis(60));
 
     // 3. Simulate Command+V (or Ctrl+V) at active cursor
     #[cfg(target_os = "macos")]
     {
         if let Err(e) = macos_paster::paste_cmd_v() {
             eprintln!("[paster] CoreGraphics paste failed: {e}. Trying AppleScript fallback...");
-            let _ = std::process::Command::new("osascript")
+            let status = std::process::Command::new("osascript")
                 .arg("-e")
                 .arg("tell application \"System Events\" to keystroke \"v\" using command down")
                 .status();
+            match status {
+                Ok(s) if s.success() => {
+                    println!("[paster] ✓ AppleScript paste fallback succeeded");
+                }
+                _ => {
+                    return Err(format!(
+                        "Paste failed: {e}. Please ensure Accessibility permission is enabled in System Settings -> Privacy & Security -> Accessibility."
+                    ));
+                }
+            }
         }
     }
 
@@ -156,8 +189,8 @@ pub fn paste_text(text: &str) -> Result<(), String> {
     if let Some(prev_text) = previous_clipboard {
         let pasted_text = text.to_string();
         std::thread::spawn(move || {
-            // Wait 250ms for target app (VS Code, Chrome, Slack) to read the clipboard via Cmd+V
-            thread::sleep(Duration::from_millis(250));
+            // Wait 1500ms for target app (VS Code, Chrome, Slack) to read the clipboard via Cmd+V
+            thread::sleep(Duration::from_millis(1500));
             if let Ok(mut cb) = Clipboard::new() {
                 // Only restore if the clipboard still contains what we pasted (user hasn't copied something new)
                 if let Ok(current_text) = cb.get_text() {
