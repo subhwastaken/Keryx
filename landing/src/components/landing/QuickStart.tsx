@@ -15,8 +15,8 @@ const RELEASES_URL =
 
 const downloads = [
   { label: "macOS", sub: "Tested · Unsigned", href: RELEASES_URL },
-  { label: "Windows", sub: "Beta · 64-bit .exe", href: RELEASES_URL },
-  { label: "Linux", sub: "Beta · x86_64 tar.gz", href: RELEASES_URL },
+  { label: "Windows", sub: "Beta · .exe", href: RELEASES_URL },
+  { label: "Linux", sub: "Beta · tar.gz", href: RELEASES_URL },
 ];
 
 const steps = [
@@ -29,7 +29,7 @@ const steps = [
   {
     n: "2",
     title: "Or build from source",
-    body: "Rust 1.75+ is the only requirement. `make run` builds and launches with live logs.",
+    body: "Rust 1.75+ is the only requirement. Run make run to build and launch with live logs.",
     code: "git clone https://github.com/subhwastaken/Keryx.git\ncd Keryx && make run",
   },
   {
@@ -179,9 +179,9 @@ export default function QuickStart() {
               </div>
 
               <div className="px-4 py-5 font-mono text-[12px] leading-relaxed sm:px-5 sm:py-6 sm:text-sm">
-                <div className="flex min-w-0 gap-2">
-                  <span className="select-none text-lilac">$</span>
-                  <code className="min-w-0 break-all text-ivory">{INSTALL_CMD}</code>
+                <div className="flex min-w-0 gap-2 overflow-x-auto">
+                  <span className="shrink-0 select-none text-lilac">$</span>
+                  <code className="min-w-0 break-all whitespace-pre-wrap text-ivory">{INSTALL_CMD}</code>
                 </div>
                 <div className="mt-5 space-y-1 text-xs text-ivory/55">
                   <Reveal delay={0.15} y={8} amount={0.5}>
@@ -238,9 +238,9 @@ export default function QuickStart() {
                     rel="noreferrer"
                     className="group flex items-center justify-between gap-3 py-3 text-sm"
                   >
-                    <div className="flex items-baseline gap-2.5">
+                    <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
                       <span className="font-semibold text-ink">{d.label}</span>
-                      <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-graphite">
+                      <span className="whitespace-nowrap font-mono text-[10px] uppercase tracking-[0.12em] text-graphite">
                         {d.sub}
                       </span>
                     </div>

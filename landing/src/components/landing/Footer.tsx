@@ -49,7 +49,7 @@ export default function Footer() {
               The herald of Ancient Greece, rebuilt as a native Rust dictation engine. Engineered
               for people who speak at the speed of thought.
             </p>
-            <div className="mt-5 inline-flex items-center gap-2 rounded-full border border-ink/15 bg-paper px-3 py-1.5 font-mono text-[11px] text-graphite">
+            <div className="mt-5 inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-ink/15 bg-paper px-3 py-1.5 font-mono text-[11px] text-graphite">
               <span className="h-1.5 w-1.5 rounded-full bg-coral" />
               v0.1.0 · MIT · pure Rust
             </div>

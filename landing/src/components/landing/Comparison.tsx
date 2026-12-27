@@ -133,7 +133,7 @@ export default function Comparison() {
           threshold={0.12}
         >
           <div className="paper-card overflow-hidden">
-            <p className="flex items-center justify-between border-b border-ink/10 bg-paper px-4 py-2.5 font-mono text-[10px] uppercase tracking-[0.14em] text-graphite md:hidden">
+            <p className="flex items-center justify-between border-b border-ink/10 bg-paper px-4 py-2.5 font-mono text-[10px] uppercase tracking-[0.14em] text-graphite xl:hidden">
               Swipe the table to compare
               <span aria-hidden="true">← →</span>
             </p>
@@ -184,7 +184,9 @@ export default function Comparison() {
                         >
                           {i === 0 ? (
                             <span className="inline-flex items-start gap-2">
-                              <IconCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-forest" />
+                              {!value.startsWith("No") && (
+                                <IconCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-forest" />
+                              )}
                               {value}
                             </span>
                           ) : (
