@@ -167,7 +167,7 @@ WHISPER_MODEL=~/.config/keryx/models/ggml-small.en.bin
 ---
 
 ### 3. Apple Intelligence (Zero Download, On-Device 3B Model)
-Running macOS 15+ Sequoia on Apple Silicon? You don't even need to download model weights or install Python/Ollama runtimes. Keryx hooks natively into Apple's built-in 3B on-device Foundation Model:
+Running macOS 26+ Tahoe on Apple Silicon? You don't even need to download model weights or install Python/Ollama runtimes. Keryx hooks natively into Apple's built-in 3B on-device Foundation Model (on macOS 15 and older, it falls back to the fast local rule-based tidier):
 ```ini
 LLM_PROVIDER=apple
 ```
