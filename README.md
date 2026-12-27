@@ -40,16 +40,16 @@ The modern AI startup playbook for voice dictation is fundamentally broken:
 6. When your WiFi blinks at an airport? *Your keyboard stops working entirely.*
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph VC ["Typical VC Startup (Electron Bloat)"]
-        direction TB
-        V1["Audio Capture"] --> V2["Chromium IPC & Cloud Telemetry"] --> V3["Webview Synthetic Injection"]
+        direction LR
+        V1["Audio Capture"] --> V2["Chromium IPC & Telemetry"] --> V3["Cloud LLM + Webview Paste"]
         style VC fill:#18181b,stroke:#ef4444,stroke-width:1.5px,color:#fca5a5
     end
 
     subgraph KX ["Keryx (Native Rust Engine)"]
-        direction TB
-        K1["Audio Capture (CPAL)"] --> K2["Metal GPU / Groq Silicon (~120ms)"] --> K3["Direct OS Keystroke (<200ms)"]
+        direction LR
+        K1["Audio Capture (CPAL)"] --> K2["Local Metal / Cloud LPU"] --> K3["Direct OS Paste (~441ms local)"]
         style KX fill:#18181b,stroke:#10b981,stroke-width:1.5px,color:#6ee7b7
     end
 ```
