@@ -123,11 +123,11 @@ No feature segmentation, no platform tax, no OS lock-in:
 
 ```mermaid
 graph TD
-    KC["<b>KERYX CORE (Pure Rust)</b><br/>• Lock-Free Audio RingBuffer (CPAL)<br/>• Audio Pre-Processing & RMS Equalizer<br/>• Zero-Allocation State Machine & Event Dispatcher"]
+    KC["<b>KERYX CORE (Pure Rust)</b><br/>CPAL Audio · VAD · Fuzzy Dict · Snippets"]
 
-    KC --> Mac["<b>macOS (Apple Silicon & Intel)</b><br/>• CoreAudio & Metal GPU Acceleration<br/>• Cocoa/AppKit Dynamic Notch HUD<br/>• CGEvent Global Tap & Accessibility<br/>• Built-in Apple Intelligence (3B Model)"]
-    KC --> Win["<b>Windows (WASAPI & DirectInput)</b><br/>• Low-Latency WASAPI Audio Streams<br/>• Windows Toast & Tray Integration<br/>• SendInput Synthetic Keystrokes<br/>• DirectX & CUDA Whisper Acceleration"]
-    KC --> Lin["<b>Linux (PipeWire & ALSA)</b><br/>• ALSA, PulseAudio & PipeWire Support<br/>• X11 & Wayland Synthesizer<br/>• libnotify Desktop Integration<br/>• whisper.cpp Vulkan / OpenBLAS"]
+    KC --> Mac["<b>macOS (Tested · Unsigned)</b><br/>AppKit HUD & Settings · Metal GPU"]
+    KC --> Win["<b>Windows (Beta)</b><br/>Win32 Pill · eframe UI · WASAPI"]
+    KC --> Lin["<b>Linux (Beta)</b><br/>Floating Pill · eframe UI · PipeWire"]
 
     style KC fill:#1e1b4b,stroke:#818cf8,stroke-width:1.5px,color:#fff
     style Mac fill:#0f172a,stroke:#38bdf8,stroke-width:1.5px,color:#fff
