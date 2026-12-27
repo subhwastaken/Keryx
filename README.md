@@ -121,19 +121,11 @@ No feature segmentation, no platform tax, no OS lock-in:
 * **Unified Configuration**: Use the exact same configuration profiles, hotkey mappings, and model settings across all your machines.
 * **Platform-Native Acceleration**: Metal GPU and on-device Neural Engine on macOS, WASAPI and DirectX/CUDA on Windows, PipeWire and Vulkan on Linux.
 
-```mermaid
-graph TD
-    KC["<b>KERYX CORE (Pure Rust)</b><br/>CPAL Audio · VAD · Fuzzy Dict · Snippets"]
-
-    KC --> Mac["<b>macOS (Tested · Unsigned)</b><br/>AppKit HUD & Settings · Metal GPU"]
-    KC --> Win["<b>Windows (Beta)</b><br/>Win32 Pill · eframe UI · WASAPI"]
-    KC --> Lin["<b>Linux (Beta)</b><br/>Floating Pill · eframe UI · PipeWire"]
-
-    style KC fill:#1e1b4b,stroke:#818cf8,stroke-width:1.5px,color:#fff
-    style Mac fill:#0f172a,stroke:#38bdf8,stroke-width:1.5px,color:#fff
-    style Win fill:#0f172a,stroke:#0284c7,stroke-width:1.5px,color:#fff
-    style Lin fill:#0f172a,stroke:#f59e0b,stroke-width:1.5px,color:#fff
-```
+| Platform | Status | Audio | Floating Pill | Settings / Dict / Snippets UI | Auto-Learn |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **macOS** (Apple Silicon) | Tested · Unsigned | CoreAudio / Metal GPU | Top-center AppKit pill | Native AppKit tables | Single-word (`AXValue`) |
+| **Windows** (x86_64) | Beta | WASAPI | Draggable bottom-center Win32 pill | Native `eframe` tables | Not yet |
+| **Linux** (x86_64) | Beta | PipeWire / ALSA | Floating pill (notify fallback on Wayland) | Native `eframe` tables | Not yet |
 
 * **macOS**: Native Cocoa/AppKit borderless HUD panel, Metal GPU `whisper.cpp` acceleration, and CGEvent accessibility keystroke synthesis.
 * **Windows**: High-performance WASAPI audio streams, Windows Notification Toast/Tray integration, DirectX/CUDA whisper inference, and `SendInput` keyboard dispatch.
