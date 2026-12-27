@@ -20,10 +20,13 @@ export function LogoMark({ className = "" }: { className?: string }) {
   return (
     <svg viewBox="0 0 32 32" className={className} aria-hidden="true">
       <rect x="1" y="1" width="30" height="30" rx="9" fill="#F0D7FF" stroke="#1A1A1A" strokeWidth="1.6" />
-      <rect x="8" y="13" width="2.4" height="8" rx="1.2" fill="#1A1A1A" />
-      <rect x="12.2" y="7.5" width="2.4" height="15" rx="1.2" fill="#1A1A1A" />
-      <rect x="16.4" y="10.5" width="2.4" height="11" rx="1.2" fill="#1A1A1A" />
-      <rect x="20.6" y="14" width="2.4" height="6" rx="1.2" fill="#1A1A1A" />
+      <rect x="6.8" y="14" width="1.6" height="4" rx="0.8" fill="#1A1A1A" />
+      <rect x="9.6" y="9.5" width="1.6" height="13" rx="0.8" fill="#1A1A1A" />
+      <rect x="12.4" y="11.5" width="1.6" height="9" rx="0.8" fill="#1A1A1A" />
+      <rect x="15.2" y="6" width="1.6" height="20" rx="0.8" fill="#1A1A1A" />
+      <rect x="18.0" y="11.5" width="1.6" height="9" rx="0.8" fill="#1A1A1A" />
+      <rect x="20.8" y="9.5" width="1.6" height="13" rx="0.8" fill="#1A1A1A" />
+      <rect x="23.6" y="14" width="1.6" height="4" rx="0.8" fill="#1A1A1A" />
     </svg>
   );
 }
