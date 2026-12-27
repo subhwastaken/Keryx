@@ -1,6 +1,29 @@
 use crate::config::{Config, TranscriptionProvider};
-use reqwest::multipart;
+use reqwest::{multipart, Client};
 use serde::Deserialize;
+use std::sync::OnceLock;
+
+fn get_stt_http_client() -> &'static Client {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        Client::builder()
+            .tcp_nodelay(true)
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap_or_default()
+    })
+}
+
+/// Pre-warms the shared HTTP/TLS pool for NVIDIA STT so the first dictation avoids handshake lag.
+pub async fn prewarm_nvidia(api_key: &str) {
+    let _ = get_stt_http_client()
+        .head("https://integrate.api.nvidia.com")
+        .header("Authorization", format!("Bearer {api_key}"))
+        .timeout(std::time::Duration::from_secs(3))
+        .send()
+        .await;
+}
 
 #[derive(Deserialize, Debug)]
 struct TranscriptionResponse {
@@ -68,10 +91,7 @@ async fn transcribe_nvidia(wav_bytes: Vec<u8>, config: &Config) -> Result<String
 
     println!("[nvidia-stt] Uploading {} bytes to NVIDIA Build...", wav_bytes.len());
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = get_stt_http_client();
 
     let part = multipart::Part::bytes(wav_bytes.clone())
         .file_name("audio.wav")
@@ -145,10 +165,7 @@ async fn transcribe_with_groq_key(wav_bytes: Vec<u8>, api_key: &str) -> Result<S
 
     println!("[groq-stt] Uploading {} bytes to Groq...", wav_bytes.len());
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = get_stt_http_client();
 
     let part = multipart::Part::bytes(wav_bytes)
         .file_name("audio.wav")
@@ -192,10 +209,7 @@ async fn transcribe_openai(wav_bytes: Vec<u8>, config: &Config) -> Result<String
         .as_ref()
         .ok_or("OPENAI_API_KEY not set")?;
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = get_stt_http_client();
 
     let part = multipart::Part::bytes(wav_bytes)
         .file_name("audio.wav")
@@ -323,6 +337,15 @@ fn transcribe_local(wav_bytes: Vec<u8>, config: &Config) -> Result<String, Strin
         .spawn()
         .map_err(|e| format!("whisper.cpp exec error: {e}"))?;
 
+    // Drain stdout concurrently so whisper.cpp can never block on a full pipe
+    let stdout_handle = child.stdout.take().map(|mut stdout| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout.read_to_end(&mut buf);
+            buf
+        })
+    });
+
     let start_time = std::time::Instant::now();
     let timeout = std::time::Duration::from_secs(30);
 
@@ -335,7 +358,7 @@ fn transcribe_local(wav_bytes: Vec<u8>, config: &Config) -> Result<String, Strin
                     let _ = child.wait();
                     return Err("whisper.cpp process timed out after 30s".to_string());
                 }
-                std::thread::sleep(std::time::Duration::from_millis(40));
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
             Err(e) => {
                 let _ = child.kill();
@@ -344,10 +367,9 @@ fn transcribe_local(wav_bytes: Vec<u8>, config: &Config) -> Result<String, Strin
         }
     };
 
-    let mut stdout_buf = Vec::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        let _ = stdout.read_to_end(&mut stdout_buf);
-    }
+    let stdout_buf = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
 
     if !status.success() {
         let mut err_msg = String::new();

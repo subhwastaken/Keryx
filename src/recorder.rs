@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub struct Recorder {
     pub target_sample_rate: u32,
     pub target_channels: u16,
+    pub whisper_mode: bool,
 }
 
 impl Default for Recorder {
@@ -22,7 +23,15 @@ impl Recorder {
         Recorder {
             target_sample_rate: 16000,
             target_channels: 1,
+            whisper_mode: false,
         }
+    }
+
+    /// Enables whisper mode for the next recording: extra gain for quiet speech
+    /// plus a high-pass filter that removes low room rumble.
+    pub fn with_whisper_mode(mut self, enabled: bool) -> Self {
+        self.whisper_mode = enabled;
+        self
     }
 
     /// Records audio until `stop_flag` is set to true.
@@ -130,6 +139,17 @@ impl Recorder {
             native_channels,
         );
 
+        // 0. Reject pure silence / background noise (using RMS so a single key click cannot bypass it)
+        let raw_peak = processed_samples
+            .iter()
+            .fold(0.0f32, |acc, &s| acc.max(s.abs()));
+        let raw_rms = crate::vad::compute_rms(&processed_samples);
+        if !self.whisper_mode && raw_rms < 0.005 {
+            println!("[recorder] Silence/background noise only (peak={raw_peak:.4}, rms={raw_rms:.4}) — skipping.");
+            return Ok(Vec::new());
+        }
+        println!("[recorder] Audio energy: peak={raw_peak:.4}, rms={raw_rms:.4}");
+
         // 1. Trim dead leading/trailing silence so Whisper does not hallucinate loops on empty padding
         let trimmed = crate::vad::trim_silence(&processed_samples, self.target_sample_rate, 0.010);
         let mut samples_to_encode = if trimmed.len() > (self.target_sample_rate as usize / 4) {
@@ -140,6 +160,11 @@ impl Recorder {
 
         // 2. Auto-gain normalize to boost quiet speech and whisper for high STT accuracy
         normalize_audio_gain(&mut samples_to_encode);
+
+        // 3. Optional whisper mode: remove low rumble and lift very quiet speech further
+        if self.whisper_mode {
+            enhance_whisper_audio(&mut samples_to_encode, self.target_sample_rate);
+        }
 
         let wav_bytes = encode_to_wav(&samples_to_encode, self.target_sample_rate, self.target_channels)?;
         Ok(wav_bytes)
@@ -171,6 +196,59 @@ pub fn normalize_audio_gain(samples: &mut [f32]) {
         for s in samples.iter_mut() {
             *s = (*s * gain).clamp(-1.0, 1.0);
         }
+    }
+}
+
+/// One-pole high-pass filter. Removes low-frequency room rumble below `cutoff_hz`.
+pub fn high_pass_filter(samples: &mut [f32], sample_rate: u32, cutoff_hz: f32) {
+    if samples.is_empty() || sample_rate == 0 || cutoff_hz <= 0.0 {
+        return;
+    }
+    let dt = 1.0 / sample_rate as f32;
+    let rc = 1.0 / (2.0 * std::f32::consts::PI * cutoff_hz);
+    let alpha = rc / (rc + dt);
+    let mut prev_x = 0.0f32;
+    let mut prev_y = 0.0f32;
+    for sample in samples.iter_mut() {
+        let x = *sample;
+        let y = alpha * (prev_y + x - prev_x);
+        prev_x = x;
+        prev_y = y;
+        *sample = y;
+    }
+}
+
+fn soft_limit(x: f32) -> f32 {
+    const THRESHOLD: f32 = 0.85;
+    let abs = x.abs();
+    if abs <= THRESHOLD {
+        x
+    } else {
+        let sign = if x.is_sign_negative() { -1.0 } else { 1.0 };
+        sign * (THRESHOLD
+            + (1.0 - THRESHOLD) * ((abs - THRESHOLD) / (1.0 - THRESHOLD)).tanh())
+    }
+}
+
+/// Whisper mode: filters low rumble and lifts quiet speech toward a clear RMS level.
+/// Loud speech is never reduced, and peaks are soft-limited below 1.0.
+pub fn enhance_whisper_audio(samples: &mut [f32], sample_rate: u32) {
+    if samples.is_empty() {
+        return;
+    }
+    high_pass_filter(samples, sample_rate, 120.0);
+
+    let rms = crate::vad::compute_rms(samples);
+    if rms < 0.0004 {
+        // Silence or only noise floor: do not amplify it.
+        return;
+    }
+
+    const TARGET_RMS: f32 = 0.12;
+    const MAX_GAIN: f32 = 12.0;
+    let gain = (TARGET_RMS / rms).clamp(1.0, MAX_GAIN);
+    for sample in samples.iter_mut() {
+        *sample = soft_limit(*sample * gain);
     }
 }
 

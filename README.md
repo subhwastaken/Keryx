@@ -2,17 +2,17 @@
 
 <img src="assets/logo.png" alt="KERYX Logo" width="100" />
 
-# KERYX (κῆρυξ)
+# KERYX
 ### *The Blazingly Fast, Cross-Platform AI Voice Dictation Engine in Pure Rust*
 
-**Zero Bloat. Zero Telemetry. Sub-200ms Latency. 100% Free & Open Source.**  
-*Because nobody should have to pay $20/month for an Electron bloatware app that devours 600MB of RAM just to paste text.*
+**Zero Bloat. Zero Telemetry. Local-First. 100% Free & Open Source.**  
+*Because nobody should have to pay $15/month for an Electron app that devours 600MB of RAM just to paste text.*
 
 [![Rust](https://img.shields.io/badge/language-Rust_1.75+-orange.svg?style=flat-square&logo=rust)](https://www.rust-lang.org/)
-[![macOS](https://img.shields.io/badge/macOS-Apple_Silicon_%7C_Intel-black.svg?style=flat-square&logo=apple)](https://www.apple.com/macos/)
-[![Windows](https://img.shields.io/badge/Windows-10_%7C_11-0078D6.svg?style=flat-square&logo=windows)](https://www.microsoft.com/windows/)
-[![Linux](https://img.shields.io/badge/Linux-Wayland_%7C_X11-FCC624.svg?style=flat-square&logo=linux)](https://kernel.org/)
-[![Latency](https://img.shields.io/badge/latency-Sub--200ms-brightgreen.svg?style=flat-square)]()
+[![macOS](https://img.shields.io/badge/macOS-Tested_(Unsigned)-black.svg?style=flat-square&logo=apple)](https://www.apple.com/macos/)
+[![Windows](https://img.shields.io/badge/Windows-Beta-0078D6.svg?style=flat-square&logo=windows)](https://www.microsoft.com/windows/)
+[![Linux](https://img.shields.io/badge/Linux-Beta-FCC624.svg?style=flat-square&logo=linux)](https://kernel.org/)
+[![Latency](https://img.shields.io/badge/local_latency-~441ms-brightgreen.svg?style=flat-square)]()
 [![License](https://img.shields.io/badge/license-MIT-purple.svg?style=flat-square)](LICENSE)
 
 </div>
@@ -60,18 +60,15 @@ flowchart LR
 
 ## Comparative Matrix: Keryx vs. The Competition
 
-| Capability | **Keryx (Rust)** | **Wispr Flow / Superwhisper** | **macOS / Windows Dictation** | **Dragon / Nuance** |
-| :--- | :--- | :--- | :--- | :--- |
-| **Price** | **$0.00 (Free & Open Source)** | $10 – $20 / month ($240/yr!) | Included with OS | $500 enterprise boomerware |
-| **RAM Footprint** | **~18 MB** (Featherweight) | ~400 MB – 800 MB (Electron) | ~120 MB | ~1.4 GB |
-| **Cross-Platform** | **macOS, Windows & Linux** | macOS-only (or split apps) | OS-locked | Windows-only |
-| **Roundtrip Latency** | **~180ms – 250ms** (Warp speed) | 800ms – 2,000ms | 600ms – 1,500ms | Slow / sluggish |
-| **Offline Privacy** | **100% Local (Metal GPU / Apple Intelligence / CUDA)** | Cloud-tethered (Most tiers) | Limited | Local |
-| **Apple Intelligence** | **Native 3B Foundation Model (0MB download)** | None (Cloud or heavy GGUF) | Basic Siri voice dictation | Ancient acoustic engine |
-| **Smart Self-Correction** | **Yes** (Fixes stutters & slips) | Yes (Cloud LLM) | No (Types raw mistakes) | No |
-| **Code & Technical Jargon** | **Flawless** (`gRPC`, `MIMD`, `Kubernetes`) | Decent | "see plus plus" -> "C+++" | Fails on modern dev stacks |
-| **HUD Overlay** | **Bespoke Native HUD (< 0.01% CPU)** | Clunky webview overlay | Default microphone bubble | 1990s floating toolbar |
-| **Telemetry / Tracking** | **Zero. None. Open Source.** | Closed source tracking | Big Tech telemetry | Enterprise tracking |
+| Capability | **Keryx (Rust)** | **Wispr Flow** | **Superwhisper** | **Willow Voice** | **Aqua Voice** | **Dragon Pro 16** |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Price** | **$0 · MIT license** | Free tier · Pro $15/mo ($12/mo annual) | Free tier · Pro $8.49/mo ($249.99 life) | Free tier · Pro $15/mo ($12/mo annual) | Trial · Pro $12/mo ($10/mo annual) | ~$699 one-time |
+| **Platforms** | **macOS (Tested) · Windows & Linux (Beta)** | Mac · Win · Linux · iOS · Android | Mac · Win · Linux · iOS · Android | Mac · Win · iOS · Android | Mac · Win · iOS · Android | Windows only |
+| **Offline use** | **Yes · local `whisper.cpp`** | No · cloud only | Yes · local models | Mac/iOS Pro only | Mostly cloud only | Yes · fully local |
+| **Round-trip latency** | **~441 ms local warm · ~1.0 s w/ LLM** | ~400–900 ms · cloud | ~450–900 ms · local | ~200–230 ms · cloud | ~365–700 ms · cloud | Not published |
+| **Open source** | **Yes · MIT** | No | No | No | No | No |
+| **Custom dictionary** | **Yes · voice + GUI + fuzzy + auto-learn** | Yes | Yes | Yes | Yes | Yes |
+| **Mobile apps** | No · desktop only | iOS · Android | iOS · Android | iOS · Android | iOS · Android | No |
 
 ---
 
@@ -200,13 +197,26 @@ Transcribed audio is streamed straight to the clipboard and pasted into your act
 
 ## Features & Capabilities
 
-* **Top-Screen Minimalist HUD**: A sleek, pitch-black Apple glass pill anchored flush at the top-middle of your screen with live animated equalizer sticks and smooth in-place opacity transitions.
-* **Native Glassmorphic Settings GUI**: Click the soundwave menu bar icon or press `Preferences...` to change hotkeys, swap STT engines, switch LLM models (Apple Intelligence, Groq, NVIDIA, OpenAI, local Whisper), and toggle modes dynamically with instant UI validation.
+* **Floating Pill HUD**: Always-black floating pill with animated equalizer bars — anchored top-center on macOS, draggable bottom-center Win32 pill on Windows, and a floating pill on Linux (with desktop notification fallback on restricted Wayland). Supports **Dark** (blue waves) and **Light** (lilac-violet gradient waves).
+* **Native Settings, Dictionary & Snippets GUI**: AppKit windows on macOS and native `eframe` (`egui`) windows on Windows & Linux — no editing raw `.env` or JSON files unless you want to. Includes a live **Dark / Light** theme switcher, scrollable key fields, and clean 2-column **+ Add / × / Save** tables.
 * **Dual-Mode Precision Hotkey**:
-  * **Hold-to-Talk**: Hold `Right Option` (or `Right Shift`) while speaking; release to instantly transcribe & paste.
-  * **Double-Tap Hands-Free**: Double-tap the hotkey to toggle an ambient, continuous dictation session.
-* **Contextual Grammar & Self-Correction**: Intelligently cleans false starts and verbal slips (e.g. *"let's meet at two—actually three PM tomorrow"* -> *"Let's meet at 3:00 PM tomorrow."*) while preserving your exact voice and perspective.
-* **Universal Direct-to-Cursor Injection**: Works everywhere—VS Code, Obsidian, Notion, Slack, Terminal, Chrome, Discord, Xcode, and JetBrains IDEs.
+  * **Hold-to-Talk**: Hold `Right Option` (or your chosen key) while speaking; release to transcribe & paste.
+  * **Double-Tap Hands-Free**: Double-tap to toggle continuous dictation. Press `Esc` to cancel.
+* **Selection Tone & Translate Transforms**: Highlight text in any app, hold your hotkey, and say *"make it formal"*, *"make it funny"*, *"shorten"*, or *"translate to Hindi"* (supports tone presets, 22 Indian languages, and 21 world languages). Needs a cloud AI key (`NVIDIA` / `Groq` / `OpenAI`).
+* **Live Model Refresh & No-Thinking Speed Mode**: Hit **↻ Refresh** or **Use Fastest Model** to query live provider models and pick the fastest one — no dead/EOL models hardcoded. Thinking mode is disabled across NVIDIA, Groq, and OpenAI so cleanup stays snappy.
+* **Personal Dictionary (Voice + Table + Fuzzy + Auto-Learn)**:
+  * Voice: `add Kubernetes to my dictionary`, `remember the word Keryx`, `correct kerix to Keryx in my dictionary`, `forget the word Keryx`.
+  * Generic phonetic/fuzzy matching fixes mishearings of any word you add (no hardcoded names).
+  * **Auto-learn (macOS):** Watches for single-word manual edits after pasting (waiting until you stop typing) and flashes `Learned "<word>"` on the pill.
+  * CLI: `keryx --dict add <word>`, `keryx --dict correct <misheard> <correct>`, `keryx --dict list`, `keryx --dict remove <word>`.
+  * Stored at `~/.config/keryx/dictionary.json`.
+* **Voice Snippets**: Speak a short cue and Keryx pastes the saved text (exact cue or inline in a sentence). Editable via the **Snippets...** table UI or `keryx --snippet add/list/remove`. Stored at `~/.config/keryx/snippets.json`.
+* **App-Aware Writing Styles**: `STYLE=auto` adjusts tone by app (formal in docs, casual in chat, enthusiastic in email, technical in code editors/terminals), or lock one style (`neutral`, `formal`, `casual`, `enthusiastic`, `concise`, `technical`).
+* **Context Awareness**: With `CONTEXT_AWARENESS=true`, Keryx reads nearby text from the focused field on macOS to help spell names and technical terms.
+* **Smart Silence Gate & Whisper Mode**: RMS silence gate keeps background noise from hallucinating phantom words, and `WHISPER_MODE=true` boosts quiet speech with a high-pass rumble filter.
+* **Universal Direct-to-Cursor Injection**: Works across VS Code, Obsidian, Notion, Slack, Terminal, Chrome, Discord, Xcode, and JetBrains IDEs.
+
+> **Platform note:** macOS (Apple Silicon) is tested but **unsigned** (right-click → Open, or run `xattr -cr keryx`). Windows and Linux builds are in **beta**.
 
 ---
 

@@ -1,0 +1,215 @@
+/* Spotlight CTA (copy-any-ui, MIT) — re-themed for Keryx. Colours and fonts come from .root. */
+
+.root {
+  --sec-bg: #034f46;
+  --sec-fg: #ffffeb;
+  --sec-muted: #4d7a73;
+  --sec-accent: #f0d7ff;
+  --sec-accent-fg: #1a1a1a;
+  --sec-beam: #f0d7ff;
+  --font-display: var(--font-eb-garamond), Georgia, serif;
+  --font-body: var(--font-figtree), system-ui, sans-serif;
+
+  position: relative;
+  width: 100%;
+  max-width: 78rem;
+  margin-inline: auto;
+  padding-inline: 1.25rem;
+  color: var(--sec-fg);
+  font-family: var(--font-body);
+}
+
+@media (min-width: 640px) {
+  .root {
+    padding-inline: 2rem;
+  }
+}
+
+.stage {
+  /* Written by spotlight.tsx; these defaults keep everything lit without it. */
+  --angle: 0rad;
+  --power: 1;
+
+  position: relative;
+  min-height: clamp(500px, 82svh, 740px);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: var(--sec-bg);
+  border-radius: 32px;
+}
+
+@media (min-width: 640px) {
+  .stage {
+    border-radius: 48px;
+  }
+}
+
+.canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.canvas:not([data-on]) {
+  visibility: hidden;
+}
+
+.content {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(12px, 2.2svh, 22px);
+  padding: 56px 16px 52px;
+  text-align: center;
+}
+
+@media (min-width: 640px) {
+  .content {
+    padding: 72px 20px 64px;
+  }
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid rgba(240, 215, 255, 0.38);
+  background: rgba(255, 255, 235, 0.07);
+  padding: 7px 14px;
+  font-family: var(--font-figtree), system-ui, sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #f0d7ff;
+}
+
+/* The same cone as the drawn beam, seen from inside each element, so the letters light up
+   exactly where the beam crosses them. */
+.title,
+.button {
+  --on: color-mix(in srgb, var(--lit) calc(var(--power) * 100%), var(--unlit));
+  --edge: var(--half, 3rad);
+  --cone: conic-gradient(
+    from calc(180deg - var(--angle) - var(--edge)) at var(--lx, 50%) var(--ly, -200px),
+    var(--unlit) 0rad,
+    var(--on) calc(var(--edge) * 0.24),
+    var(--on) calc(var(--edge) * 1.76),
+    var(--unlit) calc(var(--edge) * 2)
+  );
+}
+
+.title {
+  --lit: var(--sec-fg);
+  --unlit: var(--sec-muted);
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: clamp(46px, 7.6vw, 118px);
+  line-height: 0.9;
+  letter-spacing: -0.035em;
+  text-align: center;
+  color: transparent;
+  background: var(--cone);
+  background-clip: text;
+  -webkit-background-clip: text;
+}
+
+.title em {
+  font-style: italic;
+}
+
+.sub {
+  max-width: 34rem;
+  margin: 0;
+  font-size: clamp(15px, 1.25vw, 18px);
+  line-height: 1.6;
+  color: rgba(255, 255, 235, 0.76);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.button {
+  --lit: var(--sec-accent);
+  --unlit: var(--sec-muted);
+  display: inline-flex;
+  align-items: center;
+  height: 54px;
+  padding: 0 28px;
+  border-radius: 10px;
+  border: 2px solid #1a1a1a;
+  background: var(--cone);
+  color: var(--sec-accent-fg);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+  transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.button:hover {
+  transform: scale(1.03);
+}
+
+.button:active {
+  transform: scale(0.97);
+}
+
+.button:focus-visible,
+.ghost:focus-visible {
+  outline: 2px solid #ffffeb;
+  outline-offset: 4px;
+}
+
+.ghost {
+  display: inline-flex;
+  align-items: center;
+  height: 54px;
+  padding: 0 26px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(255, 255, 235, 0.38);
+  background: transparent;
+  color: #ffffeb;
+  font-size: 15px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: border-color 0.25s ease, background-color 0.25s ease;
+}
+
+.ghost:hover {
+  border-color: #ffffeb;
+  background: rgba(255, 255, 235, 0.1);
+}
+
+.note {
+  margin: 4px 0 0;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 235, 0.5);
+}
+
+@media (forced-colors: active) {
+  .title {
+    color: CanvasText;
+    background: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .button,
+  .ghost {
+    transition: none;
+  }
+}

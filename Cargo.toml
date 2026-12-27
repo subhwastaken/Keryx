@@ -40,9 +40,6 @@ arboard = "3"
 # System tray icon
 tray-icon = "0.19"
 
-# Image for tray icon
-image = "0.25"
-
 # Desktop notifications (HUD feedback)
 notify-rust = "4"
 
@@ -52,9 +49,6 @@ env_logger = "0.11"
 
 # Config/env
 dirs = "5"
-
-# Base64 for audio encoding
-base64 = "0.22"
 
 # Temp files
 tempfile = "3"
@@ -71,6 +65,8 @@ block = "0.1.6"
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 # rdev used for global hotkey on Windows/Linux
 rdev = "0.5"
+# Native desktop UI for Settings / Dictionary / Snippets (Windows & Linux) and floating pill (Linux)
+eframe = "0.29"
 
 
 
@@ -78,3 +74,6 @@ rdev = "0.5"
 opt-level = 3
 lto = true
 strip = true
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ['cfg(feature, values("cargo-clippy"))'] }

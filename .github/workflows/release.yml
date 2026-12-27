@@ -1,0 +1,72 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            artifact: keryx-macos-arm64
+            archive: keryx-macos-arm64.tar.gz
+          - os: ubuntu-latest
+            artifact: keryx-linux-x86_64
+            archive: keryx-linux-x86_64.tar.gz
+          - os: windows-latest
+            artifact: keryx-windows-x86_64
+            archive: keryx-windows-x86_64.exe
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libxdo-dev libgtk-3-dev libayatana-appindicator3-dev libx11-dev libxtst-dev libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libgl1-mesa-dev libwayland-dev
+
+      - name: Run tests
+        run: cargo test --lib --tests
+
+      - name: Build release binary
+        run: cargo build --release --bin keryx
+
+      - name: Package Unix binary
+        if: runner.os != 'Windows'
+        run: tar -czf "${{ matrix.archive }}" -C target/release keryx
+
+      - name: Package Windows binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Copy-Item target/release/keryx.exe "${{ matrix.archive }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.archive }}
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*

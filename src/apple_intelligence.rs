@@ -280,10 +280,10 @@ pub async fn process_apple_intelligence(
         return Ok(res);
     }
 
-    // 3. Fast on-device Apple-standard tidier (Megaphone-compliant deterministic engine)
+    // 3. Fast local rule-based tidier fallback (does not run a 3B model or apply LLM style/context prompts)
     let cleaned = tidy_transcript_apple_style(trimmed, app);
     if !cleaned.is_empty() {
-        println!("[apple-ai] ✓ Polished with Apple-standard on-device transcript tidier");
+        println!("[apple-ai] ✓ No helper binary/shortcut found — used local rule-based transcript tidier");
         return Ok(cleaned);
     }
 

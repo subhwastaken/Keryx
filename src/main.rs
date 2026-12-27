@@ -1,20 +1,9 @@
-mod app_context;
-mod apple_intelligence;
-mod config;
-mod hud;
-mod hud_overlay;
-mod llm;
 #[cfg(target_os = "macos")]
-mod macos_hotkey;
-mod model_downloader;
-mod paster;
-mod recorder;
-mod settings_gui;
-mod smart_spacing;
-mod spoken_formatting;
-mod transcriber;
-mod tts;
-mod vad;
+use keryx::macos_hotkey;
+use keryx::{
+    app_context, config, dictionary, hud, hud_overlay, llm, paster, recorder, settings_gui,
+    smart_spacing, snippets, spoken_formatting, styles, transcriber,
+};
 
 use config::Config;
 use fs2::FileExt;
@@ -70,10 +59,26 @@ fn main() {
         println!();
         println!("OPTIONS:");
         println!("  --gui, -s       Open Keryx settings and configuration window");
+        println!("  --dict list | add <word> | correct <misheard> <correct> | remove <word>");
+        println!("                  Manage your personal dictionary");
+        println!("  --snippet list | add <cue> <text> | remove <cue>");
+        println!("                  Manage voice snippets");
+        println!("  --style         Show the writing style for each app");
+        println!("  --bench-models  Fetch live models from your LLM provider & rank by speed");
         println!("  --version, -v   Print version information");
         println!("  --help, -h      Print help information");
         println!();
+        println!("VOICE COMMANDS (while dictating):");
+        println!("  \"remember the word Keryx\" / \"add Keryx to my dictionary\"");
+        println!("  \"correct kerix to Keryx in my dictionary\"");
+        println!("  \"forget the word Keryx\"");
+        println!();
         return;
+    }
+
+    // Feature CLI commands (dictionary, snippets, style) run before the daemon starts
+    if let Some(exit_code) = handle_cli_commands(&args[1..]) {
+        std::process::exit(exit_code);
     }
 
     println!("🎙 Keryx (Rust) starting...");
@@ -117,6 +122,9 @@ fn main() {
     println!("  STT provider : {:?}", config.transcription_provider);
     println!("  LLM provider : {:?}", config.llm_provider);
     println!("  TTS provider : {:?}", config.tts_provider);
+    println!("  Style        : {}", config.style.label());
+    println!("  Whisper mode : {}", if config.whisper_mode { "on" } else { "off" });
+    println!("  Context aware: {}", if config.context_awareness { "on" } else { "off" });
     println!("  Hotkey       : {}", config.hotkey);
     println!("  NVIDIA key   : {}", if config.nvidia_api_key.is_some() { "✓ set" } else { "✗ NOT SET" });
     println!("  Groq key     : {}", if config.groq_api_key.is_some() { "✓ set" } else { "✗ NOT SET" });
@@ -188,28 +196,17 @@ fn main() {
                 let _ = f.read_exact(&mut buf);
             }
         }
-        // 2. Pre-warm HTTP/TLS connection to NVIDIA
+        // 2. Pre-warm shared HTTP/TLS connection pool for NVIDIA STT
         if let Some(key) = &config_warm.nvidia_api_key {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
             if let Ok(rt) = rt {
-                rt.block_on(async {
-                    let client = reqwest::Client::builder()
-                        .tcp_nodelay(true)
-                        .timeout(std::time::Duration::from_secs(3))
-                        .build();
-                    if let Ok(c) = client {
-                        let _ = c.head("https://integrate.api.nvidia.com")
-                            .header("Authorization", format!("Bearer {key}"))
-                            .send()
-                            .await;
-                    }
-                });
+                rt.block_on(transcriber::prewarm_nvidia(key));
             }
         }
     });
 
     // Build system tray icon with menu event handler
-    let (_tray, settings_menu_id, quit_menu_id) = build_tray();
+    let (_tray, settings_menu_id, dict_menu_id, snippet_menu_id, quit_menu_id) = build_tray();
 
     // Spawn tray menu click listener
     let overlay_tray = hud_overlay.clone();
@@ -223,12 +220,28 @@ fn main() {
                 settings_gui::open_settings_window();
                 #[cfg(not(target_os = "macos"))]
                 {
-                    if let Some(home) = dirs::home_dir() {
-                        let env_path = home.join(".config/keryx/.env");
-                        #[cfg(target_os = "windows")]
-                        let _ = std::process::Command::new("notepad").arg(&env_path).spawn();
-                        #[cfg(target_os = "linux")]
-                        let _ = std::process::Command::new("xdg-open").arg(&env_path).spawn();
+                    if let Ok(exe) = std::env::current_exe() {
+                        let _ = std::process::Command::new(exe).arg("--settings").spawn();
+                    }
+                }
+            } else if event.id == dict_menu_id {
+                println!("[tray] Opening dictionary editor...");
+                #[cfg(target_os = "macos")]
+                settings_gui::open_dictionary_window();
+                #[cfg(not(target_os = "macos"))]
+                {
+                    if let Ok(exe) = std::env::current_exe() {
+                        let _ = std::process::Command::new(exe).arg("--dict-ui").spawn();
+                    }
+                }
+            } else if event.id == snippet_menu_id {
+                println!("[tray] Opening snippets editor...");
+                #[cfg(target_os = "macos")]
+                settings_gui::open_snippets_window();
+                #[cfg(not(target_os = "macos"))]
+                {
+                    if let Ok(exe) = std::env::current_exe() {
+                        let _ = std::process::Command::new(exe).arg("--snippets-ui").spawn();
                     }
                 }
             } else if event.id == quit_menu_id {
@@ -497,7 +510,10 @@ fn start_recording_task(
     hud_overlay: Arc<HudOverlay>,
 ) {
     tokio::spawn(async move {
-        let rec = Recorder::new();
+        let rec = Recorder::new().with_whisper_mode(config.whisper_mode);
+        if config.whisper_mode {
+            println!("[whisper] Whisper mode active — boosting quiet speech and filtering rumble");
+        }
         let stop = stop_flag.clone();
 
         let overlay_cb = hud_overlay.clone();
@@ -601,11 +617,15 @@ fn is_non_speech(text: &str) -> bool {
 
 async fn process_audio(
     wav_bytes: Vec<u8>,
-    config: &Config,
-    hud_overlay: &HudOverlay,
+    _startup_config: &Config,
+    hud_overlay: &Arc<HudOverlay>,
     session_id: u64,
     session_ctrl: &Arc<Mutex<SessionController>>,
 ) {
+    // Reload config fresh so Settings "Save & Apply" takes effect immediately without restarting
+    let config_owned = Config::load();
+    let config = &config_owned;
+
     // 1. Transcribe (Instant Whisper STT)
     println!("[transcribe] Calling {:?} STT...", config.transcription_provider);
     let raw_text = match transcriber::transcribe(wav_bytes, config).await {
@@ -636,6 +656,68 @@ async fn process_audio(
         return;
     }
 
+    // 1b. Load personalization data fresh for each dictation
+    let mut dictionary = dictionary::Dictionary::load_default();
+    let snippets = snippets::Snippets::load_default();
+
+    // 1c. Personal dictionary voice commands (strict phrases only)
+    if let Some(command) = dictionary::parse_voice_command(trimmed) {
+        let (mut message, changed) = match command {
+            dictionary::VoiceDictionaryCommand::AddWord(word) => {
+                let added = dictionary.add_word(&word);
+                (
+                    if added {
+                        "Saved to dictionary".to_string()
+                    } else {
+                        "Already in dictionary".to_string()
+                    },
+                    added,
+                )
+            }
+            dictionary::VoiceDictionaryCommand::RemoveWord(word) => {
+                let removed = dictionary.remove_word(&word);
+                (
+                    if removed {
+                        "Removed from dictionary".to_string()
+                    } else {
+                        "Not in dictionary".to_string()
+                    },
+                    removed,
+                )
+            }
+            dictionary::VoiceDictionaryCommand::AddCorrection { wrong, right } => {
+                let added = dictionary.add_correction(&wrong, &right);
+                (
+                    if added {
+                        "Correction saved".to_string()
+                    } else {
+                        "Correction unchanged".to_string()
+                    },
+                    added,
+                )
+            }
+        };
+        if changed {
+            if let Err(e) = dictionary.save_default() {
+                eprintln!("[dictionary] Failed to save: {e}");
+                message = "Could not save dictionary".to_string();
+            } else {
+                println!("[dictionary] {message}");
+            }
+        }
+        if session_ctrl.lock().current_session == session_id {
+            hud_overlay.update_text(&message);
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            if session_ctrl.lock().current_session == session_id {
+                hud_overlay.hide();
+            }
+        }
+        return;
+    }
+
+    // 1d. Exact snippet cue: paste the saved text directly without cleanup
+    let snippet_expansion: Option<String> = snippets.exact_match(trimmed).map(str::to_string);
+
     let lower = trimmed.to_lowercase();
 
     // 2. Check for voice deletion commands ("scratch that", "clear text")
@@ -652,16 +734,107 @@ async fn process_audio(
         return;
     }
 
+    // 2b. Select text & transform / change tone / translate by voice
+    if snippet_expansion.is_none() && llm::is_selection_transform_command(trimmed) {
+        if let Ok(Some(selected)) = paster::get_selected_text() {
+            println!(
+                "[transform] Transforming {} chars of selected text with instruction: {:?}",
+                selected.len(),
+                trimmed
+            );
+            if matches!(config.llm_provider, config::LlmProvider::None | config::LlmProvider::Apple) {
+                eprintln!("[transform] Needs a cloud LLM (groq, nvidia, or openai) for tone/translation transforms.");
+                if session_ctrl.lock().current_session == session_id {
+                    hud_overlay.update_text("Set LLM: groq/nvidia/openai");
+                    tokio::time::sleep(Duration::from_millis(1600)).await;
+                    if session_ctrl.lock().current_session == session_id {
+                        hud_overlay.hide();
+                    }
+                }
+                return;
+            }
+            if session_ctrl.lock().current_session == session_id {
+                hud_overlay.update_text("Transforming...");
+            }
+            match llm::transform_selection(&selected, trimmed, config).await {
+                Ok(result) if !result.trim().is_empty() => {
+                    let clean = result.trim();
+                    if let Err(e) = paster::paste_text(clean) {
+                        eprintln!("[transform] Paste error: {e}");
+                        if session_ctrl.lock().current_session == session_id {
+                            hud_overlay.update_text("Paste failed");
+                        }
+                    } else if session_ctrl.lock().current_session == session_id {
+                        hud_overlay.update_text("✓ Transformed");
+                    }
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    if session_ctrl.lock().current_session == session_id {
+                        hud_overlay.hide();
+                    }
+                }
+                Ok(_) => {
+                    eprintln!("[transform] LLM returned empty output — leaving selection intact");
+                    if session_ctrl.lock().current_session == session_id {
+                        hud_overlay.hide();
+                    }
+                }
+                Err(e) => {
+                    eprintln!("[transform] Transform error: {e}");
+                    if session_ctrl.lock().current_session == session_id {
+                        let hud_msg = if e.contains("Needs cloud AI provider") {
+                            "Needs cloud AI provider"
+                        } else {
+                            "Transform failed"
+                        };
+                        hud_overlay.update_text(hud_msg);
+                        tokio::time::sleep(Duration::from_millis(1400)).await;
+                        if session_ctrl.lock().current_session == session_id {
+                            hud_overlay.hide();
+                        }
+                    }
+                }
+            }
+            return;
+        }
+    }
+
     // 3. Post-processing / AI Polish (Instant mode if disabled or None)
-    let final_text = if !config.ai_postprocessing || config.llm_provider == config::LlmProvider::None {
+    let mut final_text = if let Some(expansion) = snippet_expansion.clone() {
+        println!("[snippet] Exact cue matched — pasting saved snippet");
+        expansion
+    } else if !config.ai_postprocessing || config.llm_provider == config::LlmProvider::None {
         println!("[stt-instant] AI post-processing disabled — instant paste mode active");
         spoken_formatting::format_spoken_commands(trimmed)
     } else {
         if session_ctrl.lock().current_session == session_id {
             hud_overlay.update_text("Polishing...");
         }
-        println!("[llm] Polishing text with {:?}...", config.llm_provider);
-        match llm::post_process(trimmed, config).await {
+        let app = app_context::get_active_app();
+        let style = config.style.resolve(&app.category);
+        let focused_text = if config.context_awareness {
+            app_context::get_focused_text(600)
+        } else {
+            None
+        };
+        if focused_text.is_some() {
+            println!(
+                "[context] Read nearby text from {} for spelling context",
+                app.name
+            );
+        }
+        println!(
+            "[llm] Polishing text with {:?} (style: {}, context: {})...",
+            config.llm_provider,
+            style.label(),
+            focused_text.is_some()
+        );
+        let extras = llm::DictationExtras {
+            style,
+            dictionary_prompt: dictionary.prompt_fragment(),
+            snippet_cues: snippets.prompt_fragment(),
+            focused_text,
+        };
+        match llm::post_process_with_features(trimmed, &app, config, &extras).await {
             Ok(t) => {
                 let cleaned = t.trim().to_string();
                 if cleaned.is_empty() {
@@ -705,6 +878,12 @@ async fn process_audio(
         }
     };
 
+    // Apply personal dictionary corrections and inline snippet expansions after cleanup
+    if snippet_expansion.is_none() {
+        final_text = dictionary.apply(&final_text);
+        final_text = snippets.expand_inline(&final_text);
+    }
+
     // 4. Context-aware smart spacing (prevents glued words across consecutive dictations)
     static LAST_PASTE_STATE: Mutex<Option<(char, std::time::Instant)>> = Mutex::new(None);
 
@@ -747,12 +926,277 @@ async fn process_audio(
         *guard = Some((last_ch, std::time::Instant::now()));
     }
 
+    // 5b. Auto-learn single-word manual corrections made shortly after pasting (macOS Accessibility).
+    // Polls every 1s for up to 20s and waits until the field stays unchanged for 3 consecutive
+    // seconds so mid-typing edits (e.g. "Subhasi") are never learned, while slower edits still are.
+    if config.context_awareness {
+        let pasted_snapshot = text_to_paste.trim().to_string();
+        if pasted_snapshot.split_whitespace().count() >= 2 {
+            let hud_learn = hud_overlay.clone();
+            let ctrl_learn = session_ctrl.clone();
+            tokio::spawn(async move {
+                let mut last_field: Option<String> = None;
+                let mut stable_ticks: u32 = 0;
+
+                for _ in 0..20 {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    // Stop watching if the user started a new dictation.
+                    if ctrl_learn.lock().current_session != session_id {
+                        return;
+                    }
+                    let Some(current) = app_context::get_focused_text_tail(4000) else {
+                        return;
+                    };
+                    if last_field.as_deref() == Some(current.as_str()) {
+                        stable_ticks += 1;
+                    } else {
+                        last_field = Some(current.clone());
+                        stable_ticks = 0;
+                        continue;
+                    }
+                    if stable_ticks < 3 {
+                        continue;
+                    }
+                    if let Some((wrong, right)) =
+                        dictionary::detect_single_word_correction(&pasted_snapshot, &current)
+                    {
+                        let mut dict = dictionary::Dictionary::load_default();
+                        if dict.add_correction(&wrong, &right) && dict.save_default().is_ok() {
+                            println!("[auto-learn] Saved dictionary correction: {wrong:?} -> {right:?}");
+                            if ctrl_learn.lock().state == AppState::Idle {
+                                hud_learn.show(&format!("Learned \"{right}\""));
+                                tokio::time::sleep(Duration::from_millis(1500)).await;
+                                if ctrl_learn.lock().state == AppState::Idle {
+                                    hud_learn.hide();
+                                }
+                            }
+                            return;
+                        }
+                    }
+                    // Field is settled with no matching correction yet; keep polling in case the user edits soon.
+                    stable_ticks = 0;
+                }
+            });
+        }
+    }
+
     // 6. Confirmation & fade out HUD
     if session_ctrl.lock().current_session == session_id {
         hud_overlay.update_text("✓ Pasted");
         tokio::time::sleep(Duration::from_millis(300)).await;
         if session_ctrl.lock().current_session == session_id {
             hud_overlay.hide();
+        }
+    }
+}
+
+fn handle_cli_commands(cli: &[String]) -> Option<i32> {
+    let first = cli.first()?.as_str();
+    match first {
+        "--dict" | "--dictionary" => Some(run_dictionary_cli(&cli[1..])),
+        "--snippet" | "--snippets" => Some(run_snippets_cli(&cli[1..])),
+        "--style" => {
+            let mode = styles::StyleMode::parse(&std::env::var("STYLE").unwrap_or_default())
+                .unwrap_or(styles::StyleMode::Auto);
+            println!("{}", styles::describe_styles(mode));
+            Some(0)
+        }
+        "--bench-models" | "--models" => {
+            setup_config_dir();
+            let cfg = Config::load();
+            let rt = tokio::runtime::Runtime::new().expect("Failed to start Tokio runtime");
+            Some(rt.block_on(llm::benchmark_live_models(&cfg)))
+        }
+        #[cfg(not(target_os = "macos"))]
+        "--settings" => Some(keryx::desktop_gui::run_settings_window()),
+        #[cfg(not(target_os = "macos"))]
+        "--dict-ui" => Some(keryx::desktop_gui::run_dictionary_window()),
+        #[cfg(not(target_os = "macos"))]
+        "--snippets-ui" => Some(keryx::desktop_gui::run_snippets_window()),
+        #[cfg(target_os = "linux")]
+        "--hud-linux" => Some(keryx::desktop_gui::run_linux_hud()),
+        _ => None,
+    }
+}
+
+fn run_dictionary_cli(args: &[String]) -> i32 {
+    let mut dict = dictionary::Dictionary::load_default();
+    let action = args.first().map(String::as_str).unwrap_or("list");
+    match action {
+        "list" => {
+            if dict.is_empty() {
+                println!("Dictionary is empty.");
+            } else {
+                if !dict.words.is_empty() {
+                    println!("Words:");
+                    for word in &dict.words {
+                        println!("  {word}");
+                    }
+                }
+                if !dict.corrections.is_empty() {
+                    println!("Corrections:");
+                    for correction in &dict.corrections {
+                        println!("  {} -> {}", correction.from, correction.to);
+                    }
+                }
+            }
+            println!();
+            println!("Usage:");
+            println!("  keryx --dict add <word>");
+            println!("  keryx --dict correct <misheard> <correct>");
+            println!("  keryx --dict remove <word>");
+            0
+        }
+        "add" => {
+            let word = args[1..].join(" ");
+            if word.trim().is_empty() {
+                eprintln!("Missing word.\nUsage: keryx --dict add <word>");
+                return 1;
+            }
+            let added = dict.add_word(&word);
+            match dict.save_default() {
+                Ok(()) => {
+                    if added {
+                        println!("Added \"{}\" to dictionary.", word.trim());
+                    } else {
+                        println!("\"{}\" is already in the dictionary.", word.trim());
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+        "correct" => {
+            if args.len() < 3 {
+                eprintln!("Usage: keryx --dict correct <misheard> <correct>");
+                return 1;
+            }
+            let wrong = &args[1];
+            let right_start = if args.len() > 3 && args[2].eq_ignore_ascii_case("to") {
+                3
+            } else {
+                2
+            };
+            let right = args[right_start..].join(" ");
+            if !dict.add_correction(wrong, &right) {
+                eprintln!("Could not add correction (terms must be non-empty and different).");
+                return 1;
+            }
+            match dict.save_default() {
+                Ok(()) => {
+                    println!("Saved correction: \"{}\" -> \"{}\".", wrong.trim(), right.trim());
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+        "remove" | "forget" | "delete" => {
+            let word = args[1..].join(" ");
+            if word.trim().is_empty() {
+                eprintln!("Missing word.\nUsage: keryx --dict remove <word>");
+                return 1;
+            }
+            if !dict.remove_word(&word) {
+                println!("\"{}\" was not in the dictionary.", word.trim());
+                return 0;
+            }
+            match dict.save_default() {
+                Ok(()) => {
+                    println!("Removed \"{}\" from dictionary.", word.trim());
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+        other => {
+            eprintln!("Unknown dictionary action: {other}");
+            eprintln!("Usage: keryx --dict list | add <word> | correct <misheard> <correct> | remove <word>");
+            1
+        }
+    }
+}
+
+fn run_snippets_cli(args: &[String]) -> i32 {
+    let mut snippets = snippets::Snippets::load_default();
+    let action = args.first().map(String::as_str).unwrap_or("list");
+    match action {
+        "list" => {
+            if snippets.is_empty() {
+                println!("No snippets yet.");
+            } else {
+                for snippet in &snippets.snippets {
+                    let preview = snippet.expansion.replace('\n', "\\n");
+                    println!("  \"{}\" -> {}", snippet.trigger, preview);
+                }
+            }
+            println!();
+            println!("Usage:");
+            println!("  keryx --snippet add <cue> <text>");
+            println!("  keryx --snippet remove <cue>");
+            0
+        }
+        "add" => {
+            if args.len() < 3 {
+                eprintln!("Usage: keryx --snippet add <cue> <text>");
+                return 1;
+            }
+            let trigger = &args[1];
+            let expansion = args[2..].join(" ");
+            match snippets.add(trigger, &expansion) {
+                Ok(is_new) => match snippets.save_default() {
+                    Ok(()) => {
+                        println!(
+                            "{} snippet \"{}\".",
+                            if is_new { "Added" } else { "Updated" },
+                            trigger.trim()
+                        );
+                        0
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        1
+                    }
+                },
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+        "remove" | "delete" => {
+            let trigger = args[1..].join(" ");
+            if trigger.trim().is_empty() {
+                eprintln!("Missing cue.\nUsage: keryx --snippet remove <cue>");
+                return 1;
+            }
+            if !snippets.remove(&trigger) {
+                println!("No snippet with cue \"{}\".", trigger.trim());
+                return 0;
+            }
+            match snippets.save_default() {
+                Ok(()) => {
+                    println!("Removed snippet \"{}\".", trigger.trim());
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+        other => {
+            eprintln!("Unknown snippet action: {other}");
+            eprintln!("Usage: keryx --snippet list | add <cue> <text> | remove <cue>");
+            1
         }
     }
 }
@@ -804,13 +1248,25 @@ fn generate_waves_icon_rgba() -> (Vec<u8>, u32, u32) {
     (rgba, width, height)
 }
 
-fn build_tray() -> (tray_icon::TrayIcon, tray_icon::menu::MenuId, tray_icon::menu::MenuId) {
+fn build_tray() -> (
+    tray_icon::TrayIcon,
+    tray_icon::menu::MenuId,
+    tray_icon::menu::MenuId,
+    tray_icon::menu::MenuId,
+    tray_icon::menu::MenuId,
+) {
     let menu = Menu::new();
     let _ = menu.append(&MenuItem::new("Keryx Voice Intelligence", false, None));
     let _ = menu.append(&PredefinedMenuItem::separator());
     let settings_item = MenuItem::new("Settings...", true, None);
     let settings_id = settings_item.id().clone();
     let _ = menu.append(&settings_item);
+    let dict_item = MenuItem::new("Dictionary...", true, None);
+    let dict_id = dict_item.id().clone();
+    let _ = menu.append(&dict_item);
+    let snippet_item = MenuItem::new("Snippets...", true, None);
+    let snippet_id = snippet_item.id().clone();
+    let _ = menu.append(&snippet_item);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let quit_item = MenuItem::new("Quit Keryx", true, None);
     let quit_id = quit_item.id().clone();
@@ -827,7 +1283,7 @@ fn build_tray() -> (tray_icon::TrayIcon, tray_icon::menu::MenuId, tray_icon::men
         .build()
         .expect("Failed to build tray icon");
 
-    (tray, settings_id, quit_id)
+    (tray, settings_id, dict_id, snippet_id, quit_id)
 }
 
 fn setup_config_dir() {

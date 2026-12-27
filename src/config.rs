@@ -1,3 +1,4 @@
+use crate::styles::StyleMode;
 use std::env;
 use std::path::PathBuf;
 use dirs::home_dir;
@@ -23,6 +24,11 @@ pub struct Config {
 
     // macOS TTS
     pub macos_tts_voice: String,
+
+    // Personalization
+    pub style: StyleMode,
+    pub whisper_mode: bool,
+    pub context_awareness: bool,
 
     // Hotkey
     pub hotkey: String,
@@ -83,9 +89,9 @@ impl Config {
         let local_env = std::path::Path::new(".env");
 
         if let Some(path) = config_env {
-            let _ = dotenvy::from_path(&path);
+            let _ = dotenvy::from_path_override(&path);
         } else if local_env.exists() {
-            let _ = dotenvy::dotenv();
+            let _ = dotenvy::dotenv_override();
         }
 
         let transcription_provider = match env::var("TRANSCRIPTION_PROVIDER")
@@ -107,6 +113,7 @@ impl Config {
         {
             "groq" => LlmProvider::Groq,
             "openai" => LlmProvider::OpenAI,
+            "nvidia" => LlmProvider::Nvidia,
             "apple" => {
                 #[cfg(target_os = "macos")]
                 {
@@ -119,7 +126,18 @@ impl Config {
                 }
             }
             "none" => LlmProvider::None,
-            _ => LlmProvider::Nvidia, // default
+            _ => {
+                // Auto-pick based on whichever API key the user actually provided (no provider bias).
+                if env::var("GROQ_API_KEY").ok().filter(|s| !s.is_empty()).is_some() {
+                    LlmProvider::Groq
+                } else if env::var("NVIDIA_API_KEY").ok().filter(|s| !s.is_empty()).is_some() {
+                    LlmProvider::Nvidia
+                } else if env::var("OPENAI_API_KEY").ok().filter(|s| !s.is_empty()).is_some() {
+                    LlmProvider::OpenAI
+                } else {
+                    LlmProvider::None
+                }
+            }
         };
 
         let ai_postprocessing = match env::var("AI_POSTPROCESSING").ok().as_deref() {
@@ -138,6 +156,16 @@ impl Config {
             "none" => TtsProvider::None,
             _ => TtsProvider::Auto, // default
         };
+
+        let style = match StyleMode::parse(&env::var("STYLE").unwrap_or_default()) {
+            Some(style) => style,
+            None => {
+                eprintln!("[config] Unknown STYLE value; using auto.");
+                StyleMode::Auto
+            }
+        };
+        let whisper_mode = parse_bool_env("WHISPER_MODE", false);
+        let context_awareness = parse_bool_env("CONTEXT_AWARENESS", true);
 
         let expand_path = |s: String| -> PathBuf {
             if s.starts_with('~') {
@@ -158,7 +186,7 @@ impl Config {
             nvidia_stt_model: env::var("NVIDIA_STT_MODEL")
                 .unwrap_or_else(|_| "nvidia/parakeet-ctc-1.1b".to_string()),
             nvidia_llm_model: env::var("NVIDIA_LLM_MODEL")
-                .unwrap_or_else(|_| "meta/llama-3.2-11b-vision-instruct".to_string()),
+                .unwrap_or_else(|_| "nvidia/nemotron-3.5-lightning-30b-a3b".to_string()),
             nvidia_tts_model: env::var("NVIDIA_TTS_MODEL")
                 .unwrap_or_else(|_| "nvidia/fastpitch-hifigan-tts".to_string()),
 
@@ -173,6 +201,10 @@ impl Config {
             macos_tts_voice: env::var("MACOS_TTS_VOICE")
                 .unwrap_or_else(|_| "Samantha".to_string()),
 
+            style,
+            whisper_mode,
+            context_awareness,
+
             hotkey: env::var("HOTKEY").unwrap_or_else(|_| "right_alt".to_string()),
             double_tap_ms: env::var("DOUBLE_TAP_MS")
                 .ok()
@@ -186,11 +218,16 @@ impl Config {
             whisper_bin: expand_path(
                 env::var("WHISPER_BIN")
                     .unwrap_or_else(|_| {
-                        let keryx_bin = expand_path("~/.config/keryx/whisper.cpp/build/bin/whisper-cli".to_string());
+                        #[cfg(target_os = "windows")]
+                        let bin_name = "whisper-cli.exe";
+                        #[cfg(not(target_os = "windows"))]
+                        let bin_name = "whisper-cli";
+                        let keryx_rel = format!("~/.config/keryx/whisper.cpp/build/bin/{bin_name}");
+                        let keryx_bin = expand_path(keryx_rel.clone());
                         if keryx_bin.exists() {
-                            "~/.config/keryx/whisper.cpp/build/bin/whisper-cli".to_string()
+                            keryx_rel
                         } else {
-                            "~/.config/wisprflow/whisper.cpp/build/bin/whisper-cli".to_string()
+                            format!("~/.config/wisprflow/whisper.cpp/build/bin/{bin_name}")
                         }
                     }),
             ),
@@ -213,6 +250,14 @@ impl Config {
     }
 }
 
+fn parse_bool_env(key: &str, default: bool) -> bool {
+    match env::var(key).ok().map(|value| value.trim().to_lowercase()) {
+        Some(value) if matches!(value.as_str(), "1" | "true" | "yes" | "on") => true,
+        Some(value) if matches!(value.as_str(), "0" | "false" | "no" | "off") => false,
+        _ => default,
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         let expand_path = |s: String| -> PathBuf {
@@ -231,7 +276,7 @@ impl Default for Config {
         Config {
             nvidia_api_key: None,
             nvidia_stt_model: "nvidia/parakeet-ctc-1.1b".to_string(),
-            nvidia_llm_model: "meta/llama-3.2-11b-vision-instruct".to_string(),
+            nvidia_llm_model: "nvidia/nemotron-3.5-lightning-30b-a3b".to_string(),
             nvidia_tts_model: "nvidia/fastpitch-hifigan-tts".to_string(),
             groq_api_key: None,
             openai_api_key: None,
@@ -240,6 +285,9 @@ impl Default for Config {
             ai_postprocessing: true,
             tts_provider: TtsProvider::Auto,
             macos_tts_voice: "Samantha".to_string(),
+            style: StyleMode::Auto,
+            whisper_mode: false,
+            context_awareness: true,
             hotkey: "right_alt".to_string(),
             double_tap_ms: 400,
             auto_stop_secs: 300,

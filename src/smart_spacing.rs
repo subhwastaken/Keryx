@@ -96,11 +96,14 @@ pub fn deduplicate_repeated_phrases(text: &str) -> String {
     }
 
     // Step 3: Sentence-level block deduplication (e.g. [S1, S2, S1, S2] or [S1, S1, S1])
+    // Only split on sentence punctuation followed by whitespace or end-of-text so emails/URLs (gmail.com) stay intact.
     let mut sentences: Vec<String> = Vec::new();
     let mut cur_sentence = String::new();
-    for ch in current_text.chars() {
+    let cur_chars: Vec<char> = current_text.chars().collect();
+    for (idx, &ch) in cur_chars.iter().enumerate() {
         cur_sentence.push(ch);
-        if ch == '.' || ch == '!' || ch == '?' {
+        let at_boundary = idx + 1 >= cur_chars.len() || cur_chars[idx + 1].is_whitespace();
+        if (ch == '.' || ch == '!' || ch == '?') && at_boundary {
             let s_trim = cur_sentence.trim().to_string();
             if !s_trim.is_empty() {
                 sentences.push(s_trim);

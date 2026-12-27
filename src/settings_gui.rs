@@ -15,11 +15,15 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+#[cfg(target_os = "macos")]
 #[derive(Copy, Clone, Debug)]
 struct SendPtr(usize);
+#[cfg(target_os = "macos")]
 unsafe impl Send for SendPtr {}
+#[cfg(target_os = "macos")]
 unsafe impl Sync for SendPtr {}
 
+#[cfg(target_os = "macos")]
 impl SendPtr {
     fn from_id(ptr: id) -> Self {
         SendPtr(ptr as usize)
@@ -29,8 +33,14 @@ impl SendPtr {
     }
 }
 
+#[cfg(target_os = "macos")]
 static CURRENT_WINDOW: Mutex<Option<SendPtr>> = Mutex::new(None);
+#[cfg(target_os = "macos")]
 static CURRENT_MONITOR: Mutex<Option<SendPtr>> = Mutex::new(None);
+#[cfg(not(target_os = "macos"))]
+static CURRENT_WINDOW: Mutex<Option<usize>> = Mutex::new(None);
+#[cfg(not(target_os = "macos"))]
+static CURRENT_MONITOR: Mutex<Option<usize>> = Mutex::new(None);
 static SETTINGS_OPENING: AtomicBool = AtomicBool::new(false);
 
 type CallbackMap = HashMap<usize, Box<dyn FnMut() + Send>>;
@@ -109,34 +119,7 @@ fn read_env_file() -> HashMap<String, String> {
 }
 
 pub fn save_env_file(updates: &HashMap<String, String>) -> Result<(), String> {
-    let path = get_config_path();
-    let mut lines = Vec::new();
-    let mut seen_keys = std::collections::HashSet::new();
-
-    if let Ok(content) = std::fs::read_to_string(&path) {
-        for line in content.lines() {
-            let trimmed = line.trim();
-            if !trimmed.starts_with('#') && trimmed.contains('=') {
-                if let Some((k, _)) = trimmed.split_once('=') {
-                    let k = k.trim();
-                    if let Some(new_val) = updates.get(k) {
-                        lines.push(format!("{}={}", k, new_val));
-                        seen_keys.insert(k.to_string());
-                        continue;
-                    }
-                }
-            }
-            lines.push(line.to_string());
-        }
-    }
-
-    for (k, v) in updates {
-        if !seen_keys.contains(k) {
-            lines.push(format!("{}={}", k, v));
-        }
-    }
-
-    std::fs::write(&path, lines.join("\n") + "\n").map_err(|e| e.to_string())
+    crate::paths::save_env_file(updates)
 }
 
 // ── Dropdown Item Definitions & Value Mapping ────────────────────────────────
@@ -173,34 +156,34 @@ const MODE_OPTIONS: &[(&str, bool)] = &[
 ];
 
 const STT_OPTIONS: &[(&str, &str)] = &[
-    ("Auto (Local Whisper with Cloud Fallback)", "auto"),
-    ("Local whisper.cpp (Offline / Apple Metal)", "local"),
-    ("NVIDIA Parakeet CTC 1.1B (Fast Cloud)", "nvidia"),
-    ("Groq Whisper Large v3 (120ms LPU)", "groq"),
-    ("OpenAI Whisper (Cloud)", "openai"),
+    ("Auto (Offline first, cloud fallback)", "auto"),
+    ("Offline (On this device)", "local"),
+    ("NVIDIA (Fast cloud)", "nvidia"),
+    ("Groq (Fast cloud)", "groq"),
+    ("OpenAI (Cloud)", "openai"),
 ];
 
 #[cfg(target_os = "macos")]
 const LLM_PROV_OPTIONS: &[(&str, &str)] = &[
-    ("Apple Intelligence (Built-in 3B / No Download Needed)", "apple"),
-    ("NVIDIA Build (Free Tier)", "nvidia"),
-    ("Groq LPU (Ultra-Fast)", "groq"),
-    ("OpenAI (GPT-4o)", "openai"),
-    ("None (Disabled / Instant Mode)", "none"),
+    ("Built-in (No key needed)", "apple"),
+    ("NVIDIA (Free tier)", "nvidia"),
+    ("Groq (Fast)", "groq"),
+    ("OpenAI", "openai"),
+    ("Off (Raw speech only)", "none"),
 ];
 
 #[cfg(not(target_os = "macos"))]
 const LLM_PROV_OPTIONS: &[(&str, &str)] = &[
-    ("NVIDIA Build (Free Tier)", "nvidia"),
-    ("Groq LPU (Ultra-Fast)", "groq"),
-    ("OpenAI (GPT-4o)", "openai"),
-    ("None (Disabled / Instant Mode)", "none"),
+    ("NVIDIA (Free tier)", "nvidia"),
+    ("Groq (Fast)", "groq"),
+    ("OpenAI", "openai"),
+    ("Off (Raw speech only)", "none"),
 ];
 
 fn get_models_for_provider(provider: &str) -> &'static [(&'static str, &'static str)] {
     match provider {
         "apple" => &[
-            ("Apple Foundation Model (Built-in 3B / Native macOS - No Download)", "apple-fm-3b"),
+            ("Built-in local tidy", "apple-fm-3b"),
         ],
         "groq" => &[
             ("Llama 3.3 70B Versatile (Groq)", "llama-3.3-70b-versatile"),
@@ -214,9 +197,9 @@ fn get_models_for_provider(provider: &str) -> &'static [(&'static str, &'static 
             ("None (AI Post-Processing Disabled)", "none"),
         ],
         _ => &[
-            ("Llama 3.2 11B Vision Instruct (NVIDIA Default)", "meta/llama-3.2-11b-vision-instruct"),
-            ("Llama 3.1 8B Instruct (Lightweight & Fast)", "meta/llama-3.1-8b-instruct"),
-            ("Llama 3.3 70B Instruct (High Accuracy)", "meta/llama-3.3-70b-instruct"),
+            ("Nemotron 3.5 Lightning 30B (Fastest Live)", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+            ("Laguna XS 2.1 (Poolside)", "poolside/laguna-xs-2.1"),
+            ("Llama 3.1 8B Instruct", "meta/llama-3.1-8b-instruct"),
         ],
     }
 }
@@ -283,7 +266,9 @@ pub fn open_settings_window() {
             let raw_hotkey = env.get("HOTKEY").cloned().unwrap_or_else(|| "right_alt".into());
             let raw_stt = env.get("TRANSCRIPTION_PROVIDER").cloned().unwrap_or_else(|| "auto".into());
             let raw_llm_prov = env.get("LLM_PROVIDER").cloned().unwrap_or_else(|| "nvidia".into());
-            let raw_model = env.get("NVIDIA_LLM_MODEL").cloned().unwrap_or_else(|| "meta/llama-3.2-11b-vision-instruct".into());
+            let raw_model = env.get("NVIDIA_LLM_MODEL").cloned().unwrap_or_else(|| "nvidia/nemotron-3.5-lightning-30b-a3b".into());
+            let raw_theme = env.get("THEME").cloned().unwrap_or_else(|| "dark".into());
+            let is_web_theme = raw_theme.eq_ignore_ascii_case("light") || raw_theme.eq_ignore_ascii_case("website");
             let raw_whisper_model = env.get("WHISPER_MODEL").cloned().unwrap_or_else(|| "ggml-small.en.bin".into());
             let raw_nv_key = env.get("NVIDIA_API_KEY").cloned().unwrap_or_default();
             let raw_gq_key = env.get("GROQ_API_KEY").cloned().unwrap_or_default();
@@ -295,9 +280,9 @@ pub fn open_settings_window() {
                 _ => raw_llm_prov.to_lowercase() != "none",
             };
 
-            // Window geometry (Generous 770pt height)
+            // Window geometry (Generous 796pt height for balanced card spacing)
             let win_width = 540.0;
-            let win_height = 770.0;
+            let win_height = 796.0;
 
             let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(win_width, win_height));
             let style_mask = NSWindowStyleMask::NSTitledWindowMask
@@ -317,31 +302,51 @@ pub fn open_settings_window() {
             let () = msg_send![win, setTitle: title];
             let () = msg_send![win, center];
 
-            // Dark appearance
-            let dark_aqua = NSString::alloc(nil).init_str("NSAppearanceNameDarkAqua");
+            // Appearance & Theme (Dark midnight vs Website ivory/coral/violet/mint)
             let app_cls = class!(NSAppearance);
-            let dark_appearance: id = msg_send![app_cls, appearanceNamed: dark_aqua];
-            let () = msg_send![win, setAppearance: dark_appearance];
+            let appearance_name = if is_web_theme {
+                "NSAppearanceNameAqua"
+            } else {
+                "NSAppearanceNameDarkAqua"
+            };
+            let appearance: id = msg_send![app_cls, appearanceNamed: NSString::alloc(nil).init_str(appearance_name)];
+            let () = msg_send![win, setAppearance: appearance];
 
-            // Midnight surface background #0D1117
-            let bg_color = NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.051, 0.067, 0.090, 1.0);
+            let bg_color = if is_web_theme {
+                NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 1.000, 1.000, 0.922, 1.0) // #FFFFEB ivory
+            } else {
+                NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.051, 0.067, 0.090, 1.0) // #0D1117 midnight
+            };
             let () = msg_send![win, setBackgroundColor: bg_color];
 
             let content_view: id = msg_send![win, contentView];
 
-            // ── Header: Pure White KERYX Title & Ice Blue Subtitle ────────────
-            let header_logo = create_label("KERYX", 22.0, true, 20.0, 712.0, 200.0, 28.0);
-            let white_color = NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 1.0, 1.0, 1.0, 1.0);
-            let () = msg_send![header_logo, setTextColor: white_color];
+            // ── Header: KERYX Title (pink in Light mode only, white in Dark mode) ─────
+            let header_logo = create_label("KERYX", 22.0, true, 20.0, 738.0, 200.0, 28.0);
+            let title_color = if is_web_theme {
+                NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.851, 0.659, 0.969, 1.0) // #D9A8F7 soft lilac (same hue as #F0D7FF)
+            } else {
+                NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 1.0, 1.0, 1.0, 1.0) // pure white
+            };
+            let () = msg_send![header_logo, setTextColor: title_color];
             let () = msg_send![content_view, addSubview: header_logo];
 
-            let sub_title = create_label("High-Performance Speech Intelligence & Dictation", 11.5, false, 20.0, 692.0, 500.0, 16.0);
-            let ice_blue_sub = NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.576, 0.773, 0.992, 1.0); // #93C5FD
+            let theme_titles = ["Dark", "Light"];
+            let selected_theme_title = if is_web_theme { theme_titles[1] } else { theme_titles[0] };
+            let popup_theme = create_popup_button(&theme_titles, selected_theme_title, 410.0, 738.0, 110.0, 26.0);
+            let () = msg_send![content_view, addSubview: popup_theme];
+
+            let sub_title = create_label("High-Performance Speech Intelligence & Dictation", 11.5, false, 20.0, 718.0, 500.0, 16.0);
+            let ice_blue_sub = if is_web_theme {
+                NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.443, 0.443, 0.431, 1.0) // #71716E graphite
+            } else {
+                NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.576, 0.773, 0.992, 1.0) // #93C5FD ice blue
+            };
             let () = msg_send![sub_title, setTextColor: ice_blue_sub];
             let () = msg_send![content_view, addSubview: sub_title];
 
-            // ── Card 1: GENERAL & HOTKEY (y: 574.0, h: 104.0) ─────────────────
-            let card1 = create_card_view(20.0, 574.0, 500.0, 104.0);
+            // ── Card 1: GENERAL & HOTKEY (y: 600.0, h: 104.0) ─────────────────
+            let card1 = create_card_view(20.0, 600.0, 500.0, 104.0);
             let () = msg_send![content_view, addSubview: card1];
 
             let sec1_title = create_section_header("GENERAL", 16.0, 76.0);
@@ -380,15 +385,15 @@ pub fn open_settings_window() {
             let () = msg_send![hk_hint, setTextColor: muted];
             let () = msg_send![card1, addSubview: hk_hint];
 
-            // ── Card 2: ENGINE & MODELS (y: 258.0, h: 302.0) ─────────────────
-            let card2 = create_card_view(20.0, 258.0, 500.0, 302.0);
+            // ── Card 2: ENGINE & MODELS (y: 258.0, h: 328.0) ─────────────────
+            let card2 = create_card_view(20.0, 258.0, 500.0, 328.0);
             let () = msg_send![content_view, addSubview: card2];
 
-            let sec2_title = create_section_header("ENGINE & MODELS", 16.0, 272.0);
+            let sec2_title = create_section_header("ENGINE & MODELS", 16.0, 298.0);
             let () = msg_send![card2, addSubview: sec2_title];
 
             // Row 1: Processing Mode
-            let lbl_mode = create_field_label("Processing Mode:", 16.0, 236.0, 130.0);
+            let lbl_mode = create_field_label("Processing Mode:", 16.0, 262.0, 130.0);
             let () = msg_send![card2, addSubview: lbl_mode];
 
             let mode_titles: Vec<&str> = MODE_OPTIONS.iter().map(|(t, _)| *t).collect();
@@ -397,11 +402,11 @@ pub fn open_settings_window() {
             } else {
                 MODE_OPTIONS[1].0
             };
-            let popup_mode = create_popup_button(&mode_titles, selected_mode_title, 140.0, 232.0, 344.0, 28.0);
+            let popup_mode = create_popup_button(&mode_titles, selected_mode_title, 140.0, 258.0, 344.0, 28.0);
             let () = msg_send![card2, addSubview: popup_mode];
 
             // Row 2: STT Engine
-            let lbl_stt = create_field_label("Speech Engine:", 16.0, 194.0, 130.0);
+            let lbl_stt = create_field_label("Speech Engine:", 16.0, 220.0, 130.0);
             let () = msg_send![card2, addSubview: lbl_stt];
 
             let stt_titles: Vec<&str> = STT_OPTIONS.iter().map(|(t, _)| *t).collect();
@@ -410,11 +415,11 @@ pub fn open_settings_window() {
                 .find(|(_, val)| *val == raw_stt.to_lowercase().as_str())
                 .map(|(t, _)| *t)
                 .unwrap_or(STT_OPTIONS[0].0);
-            let popup_stt = create_popup_button(&stt_titles, selected_stt_title, 140.0, 190.0, 344.0, 28.0);
+            let popup_stt = create_popup_button(&stt_titles, selected_stt_title, 140.0, 216.0, 344.0, 28.0);
             let () = msg_send![card2, addSubview: popup_stt];
 
             // Row 3: Local Whisper Model + In-App Auto Downloader
-            let lbl_lm = create_field_label("Local Model:", 16.0, 152.0, 130.0);
+            let lbl_lm = create_field_label("Local Model:", 16.0, 178.0, 130.0);
             let () = msg_send![card2, addSubview: lbl_lm];
 
             let local_model_titles: Vec<&str> = crate::model_downloader::WHISPER_MODELS
@@ -425,12 +430,12 @@ pub fn open_settings_window() {
             let active_whisper_info = crate::model_downloader::find_model_info(&raw_whisper_model)
                 .unwrap_or(&crate::model_downloader::WHISPER_MODELS[0]);
 
-            let popup_local_model = create_popup_button(&local_model_titles, active_whisper_info.name, 140.0, 148.0, 220.0, 28.0);
+            let popup_local_model = create_popup_button(&local_model_titles, active_whisper_info.name, 140.0, 174.0, 220.0, 28.0);
             let () = msg_send![card2, addSubview: popup_local_model];
 
             // Download Model Button
             let btn_download_model: id = msg_send![class!(NSButton), alloc];
-            let dl_frame = NSRect::new(NSPoint::new(366.0, 148.0), NSSize::new(118.0, 28.0));
+            let dl_frame = NSRect::new(NSPoint::new(366.0, 174.0), NSSize::new(118.0, 28.0));
             let btn_download_model: id = msg_send![btn_download_model, initWithFrame: dl_frame];
             let is_installed_init = crate::model_downloader::is_model_installed(active_whisper_info.filename);
             let init_dl_title = if is_installed_init { "Installed" } else { "Download" };
@@ -440,7 +445,7 @@ pub fn open_settings_window() {
             let () = msg_send![card2, addSubview: btn_download_model];
 
             // Progress Bar (NSProgressIndicator)
-            let pb_frame = NSRect::new(NSPoint::new(140.0, 126.0), NSSize::new(220.0, 12.0));
+            let pb_frame = NSRect::new(NSPoint::new(140.0, 152.0), NSSize::new(220.0, 12.0));
             let progress_bar: id = msg_send![class!(NSProgressIndicator), alloc];
             let progress_bar: id = msg_send![progress_bar, initWithFrame: pb_frame];
             let () = msg_send![progress_bar, setIndeterminate: NO];
@@ -456,13 +461,17 @@ pub fn open_settings_window() {
             } else {
                 "⚠️ Model not downloaded on disk"
             };
-            let lbl_model_status = create_label(init_status_text, 10.5, false, 140.0, 122.0, 344.0, 18.0);
+            let lbl_model_status = create_label(init_status_text, 10.5, false, 140.0, 148.0, 344.0, 18.0);
             let sky_blue = NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.376, 0.647, 0.980, 1.0);
             let () = msg_send![lbl_model_status, setTextColor: if is_installed_init { sky_blue } else { ice_blue_sub }];
             let () = msg_send![card2, addSubview: lbl_model_status];
 
-            // Row 4: LLM Provider
-            let lbl_lp = create_field_label("LLM Provider:", 16.0, 78.0, 130.0);
+            // Step 2 sub-header: clarifies Voice->Text (above) vs optional Cloud Cleanup & Translate (below)
+            let step2_hdr = create_section_header("2. CLEANUP & TRANSLATE (OPTIONAL)", 16.0, 120.0);
+            let () = msg_send![card2, addSubview: step2_hdr];
+
+            // Row 4: AI Provider
+            let lbl_lp = create_field_label("AI Provider:", 16.0, 90.0, 130.0);
             let () = msg_send![card2, addSubview: lbl_lp];
 
             let lp_titles: Vec<&str> = LLM_PROV_OPTIONS.iter().map(|(t, _)| *t).collect();
@@ -471,14 +480,14 @@ pub fn open_settings_window() {
                 .find(|(_, val)| *val == raw_llm_prov.to_lowercase().as_str())
                 .map(|(t, _)| *t)
                 .unwrap_or(LLM_PROV_OPTIONS[0].0);
-            let popup_lp = create_popup_button(&lp_titles, selected_lp_title, 140.0, 74.0, 344.0, 28.0);
+            let popup_lp = create_popup_button(&lp_titles, selected_lp_title, 140.0, 86.0, 344.0, 28.0);
             let () = msg_send![card2, addSubview: popup_lp];
 
             // Row 5: LLM Model
-            let lbl_m = create_field_label("AI Model:", 16.0, 32.0, 130.0);
+            let lbl_m = create_field_label("AI Model:", 16.0, 48.0, 130.0);
             let () = msg_send![card2, addSubview: lbl_m];
 
-            let popup_model = create_popup_button(&[], "", 140.0, 28.0, 344.0, 28.0);
+            let popup_model = create_popup_button(&[], "", 140.0, 44.0, 246.0, 28.0);
             let raw_lp_val = LLM_PROV_OPTIONS
                 .iter()
                 .find(|(_, val)| *val == raw_llm_prov.to_lowercase().as_str())
@@ -487,11 +496,26 @@ pub fn open_settings_window() {
             populate_model_popup(popup_model, raw_lp_val, &raw_model);
             let () = msg_send![card2, addSubview: popup_model];
 
+            // Live Refresh & Find Fastest buttons (work for whichever provider is selected, no Terminal needed)
+            let refresh_btn: id = msg_send![class!(NSButton), alloc];
+            let refresh_frame = NSRect::new(NSPoint::new(394.0, 44.0), NSSize::new(90.0, 28.0));
+            let refresh_btn: id = msg_send![refresh_btn, initWithFrame: refresh_frame];
+            let () = msg_send![refresh_btn, setTitle: NSString::alloc(nil).init_str("↻ Refresh")];
+            let () = msg_send![refresh_btn, setBezelStyle: 1];
+            let () = msg_send![card2, addSubview: refresh_btn];
+
+            let fastest_btn: id = msg_send![class!(NSButton), alloc];
+            let fastest_frame = NSRect::new(NSPoint::new(140.0, 14.0), NSSize::new(160.0, 24.0));
+            let fastest_btn: id = msg_send![fastest_btn, initWithFrame: fastest_frame];
+            let () = msg_send![fastest_btn, setTitle: NSString::alloc(nil).init_str("Use Fastest Model")];
+            let () = msg_send![fastest_btn, setBezelStyle: 1];
+            let () = msg_send![card2, addSubview: fastest_btn];
+
             // ── Card 3: API CREDENTIALS (y: 58.0, h: 186.0) ───────────────────
             let card3 = create_card_view(20.0, 58.0, 500.0, 186.0);
             let () = msg_send![content_view, addSubview: card3];
 
-            let sec3_title = create_section_header("API CREDENTIALS", 16.0, 156.0);
+            let sec3_title = create_section_header("CLOUD KEYS (OPTIONAL)", 16.0, 156.0);
             let () = msg_send![card3, addSubview: sec3_title];
 
             // Row 1: NVIDIA Key
@@ -512,8 +536,8 @@ pub fn open_settings_window() {
             let input_oa = create_text_field(&raw_oa_key, "sk-...", 140.0, 36.0, 344.0, 24.0);
             let () = msg_send![card3, addSubview: input_oa];
 
-            // Note
-            let cred_note = create_label("Saved securely to ~/.config/keryx/.env", 10.5, false, 16.0, 10.0, 460.0, 16.0);
+            // Friendly privacy note (no technical file paths or CLI commands)
+            let cred_note = create_label("Keys stay stored locally on your device.", 10.5, false, 16.0, 10.0, 468.0, 16.0);
             let () = msg_send![cred_note, setTextColor: muted];
             let () = msg_send![card3, addSubview: cred_note];
 
@@ -857,7 +881,124 @@ pub fn open_settings_window() {
                 *CURRENT_WINDOW.lock() = None;
             });
 
+            // Live Refresh Models Action
+            let lp_p_ref = SendPtr::from_id(popup_lp);
+            let model_p_ref = SendPtr::from_id(popup_model);
+            let nv_p_ref = SendPtr::from_id(input_nv);
+            let gq_p_ref = SendPtr::from_id(input_gq);
+            let oa_p_ref = SendPtr::from_id(input_oa);
+            let status_p_ref = SendPtr::from_id(status_lbl);
+            register_button_action(refresh_btn, move || {
+                let selected_lp_title = get_popup_selected_title(lp_p_ref.to_id());
+                let lp_val = LLM_PROV_OPTIONS
+                    .iter()
+                    .find(|(t, _)| *t == selected_lp_title)
+                    .map(|(_, val)| *val)
+                    .unwrap_or("nvidia")
+                    .to_string();
+                let api_key = match lp_val.as_str() {
+                    "nvidia" => get_text(nv_p_ref.to_id()),
+                    "groq" => get_text(gq_p_ref.to_id()),
+                    "openai" => get_text(oa_p_ref.to_id()),
+                    _ => String::new(),
+                };
+                set_text(status_p_ref.to_id(), &format!("Fetching live {lp_val} models..."));
+                std::thread::spawn(move || {
+                    let result = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| e.to_string())
+                        .and_then(|rt| rt.block_on(crate::llm::fetch_live_model_ids(&lp_val, &api_key)));
+                    run_on_main_thread(move || {
+                        match result {
+                            Ok(ids) if !ids.is_empty() => {
+                                let popup = model_p_ref.to_id();
+                                let () = msg_send![popup, removeAllItems];
+                                for id_str in &ids {
+                                    let ns = NSString::alloc(nil).init_str(id_str);
+                                    let () = msg_send![popup, addItemWithTitle: ns];
+                                }
+                                let () = msg_send![popup, setEnabled: YES];
+                                set_text(status_p_ref.to_id(), &format!("✓ Loaded {} live models. Pick one & Save.", ids.len()));
+                            }
+                            Ok(_) => set_text(status_p_ref.to_id(), "No chat models returned."),
+                            Err(e) => set_text(status_p_ref.to_id(), &format!("Refresh failed: {e}")),
+                        }
+                    });
+                });
+            });
+
+            // "Use Fastest Model" Action (benchmarks the selected provider's live models & auto-selects fastest)
+            let lp_p_fast = SendPtr::from_id(popup_lp);
+            let model_p_fast = SendPtr::from_id(popup_model);
+            let nv_p_fast = SendPtr::from_id(input_nv);
+            let gq_p_fast = SendPtr::from_id(input_gq);
+            let oa_p_fast = SendPtr::from_id(input_oa);
+            let status_p_fast = SendPtr::from_id(status_lbl);
+            register_button_action(fastest_btn, move || {
+                let selected_lp_title = get_popup_selected_title(lp_p_fast.to_id());
+                let lp_val = LLM_PROV_OPTIONS
+                    .iter()
+                    .find(|(t, _)| *t == selected_lp_title)
+                    .map(|(_, val)| *val)
+                    .unwrap_or("none")
+                    .to_string();
+                let api_key = match lp_val.as_str() {
+                    "nvidia" => get_text(nv_p_fast.to_id()),
+                    "groq" => get_text(gq_p_fast.to_id()),
+                    "openai" => get_text(oa_p_fast.to_id()),
+                    _ => String::new(),
+                };
+                if api_key.trim().is_empty() {
+                    set_text(status_p_fast.to_id(), &format!("Add a {lp_val} key first."));
+                    return;
+                }
+                set_text(status_p_fast.to_id(), &format!("Testing live {lp_val} models..."));
+                std::thread::spawn(move || {
+                    let result = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| e.to_string())
+                        .and_then(|rt| rt.block_on(crate::llm::benchmark_provider_models(&lp_val, &api_key)));
+                    run_on_main_thread(move || match result {
+                        Ok(ranked) => {
+                            let popup = model_p_fast.to_id();
+                            let () = msg_send![popup, removeAllItems];
+                            for (_, id_str, _) in &ranked {
+                                let ns = NSString::alloc(nil).init_str(id_str);
+                                let () = msg_send![popup, addItemWithTitle: ns];
+                            }
+                            let (best_ms, best_id, _) = &ranked[0];
+                            let sel_ns = NSString::alloc(nil).init_str(best_id);
+                            let () = msg_send![popup, selectItemWithTitle: sel_ns];
+                            let () = msg_send![popup, setEnabled: YES];
+                            set_text(
+                                status_p_fast.to_id(),
+                                &format!("✓ Fastest: {best_id} ({best_ms} ms) — click Save."),
+                            );
+                        }
+                        Err(e) => set_text(status_p_fast.to_id(), &format!("Benchmark failed: {e}")),
+                    });
+                });
+            });
+
+            // Live theme switch: immediately saves and re-renders the Settings window without reopening manually
+            let theme_p_live = SendPtr::from_id(popup_theme);
+            let win_p_theme = SendPtr::from_id(win);
+            register_button_action(popup_theme, move || {
+                let selected = get_popup_selected_title(theme_p_live.to_id());
+                let theme_val = if selected == "Light" { "light" } else { "dark" };
+                let mut m = HashMap::new();
+                m.insert("THEME".to_string(), theme_val.to_string());
+                let _ = save_env_file(&m);
+                let w = win_p_theme.to_id();
+                let () = msg_send![w, orderOut: nil];
+                *CURRENT_WINDOW.lock() = None;
+                run_on_main_thread(|| open_settings_window());
+            });
+
             // Save & Apply Action
+            let theme_p = SendPtr::from_id(popup_theme);
             let hk_arc_for_save = current_hk_val_arc.clone();
             register_button_action(save_btn, move || {
                 let mut mon_guard = CURRENT_MONITOR.lock();
@@ -902,7 +1043,17 @@ pub fn open_settings_window() {
                     .iter()
                     .find(|(t, _)| *t == selected_lp_title)
                     .map(|(_, val)| *val)
-                    .unwrap_or("nvidia");
+                    .unwrap_or_else(|| {
+                        if !get_text(gq_p.to_id()).is_empty() {
+                            "groq"
+                        } else if !get_text(nv_p.to_id()).is_empty() {
+                            "nvidia"
+                        } else if !get_text(oa_p.to_id()).is_empty() {
+                            "openai"
+                        } else {
+                            "none"
+                        }
+                    });
 
                 if stt_val == "local" {
                     if let Some(m_info) = crate::model_downloader::find_model_info(&selected_local_model_title) {
@@ -921,13 +1072,7 @@ pub fn open_settings_window() {
                     .iter()
                     .find(|(t, _)| *t == selected_model_title)
                     .map(|(_, val)| *val)
-                    .unwrap_or_else(|| {
-                        if !selected_models.is_empty() {
-                            selected_models[0].1
-                        } else {
-                            "meta/llama-3.2-11b-vision-instruct"
-                        }
-                    });
+                    .unwrap_or(selected_model_title.as_str());
 
                 let mut updates = HashMap::new();
                 let hotkey_saved = hotkey_val.clone();
@@ -937,6 +1082,13 @@ pub fn open_settings_window() {
                 updates.insert("WHISPER_MODEL".to_string(), whisper_model_val);
                 updates.insert("LLM_PROVIDER".to_string(), lp_val.to_string());
                 updates.insert("NVIDIA_LLM_MODEL".to_string(), model_val.to_string());
+                let selected_theme = get_popup_selected_title(theme_p.to_id());
+                let theme_val = if selected_theme == "Light" {
+                    "light"
+                } else {
+                    "dark"
+                };
+                updates.insert("THEME".to_string(), theme_val.to_string());
                 updates.insert("NVIDIA_API_KEY".to_string(), get_text(nv_p.to_id()));
                 updates.insert("GROQ_API_KEY".to_string(), get_text(gq_p.to_id()));
                 updates.insert("OPENAI_API_KEY".to_string(), get_text(oa_p.to_id()));
@@ -1017,6 +1169,23 @@ unsafe fn create_gradient_brand_logo(x: f64, y: f64, w: f64, h: f64) -> id {
 }
 
 #[cfg(target_os = "macos")]
+fn is_website_theme() -> bool {
+    let mut is_light = false;
+    if let Some(home) = dirs::home_dir() {
+        let p = home.join(".config/keryx/.env");
+        if let Ok(content) = std::fs::read_to_string(p) {
+            for line in content.lines() {
+                if let Some(val) = line.trim().strip_prefix("THEME=") {
+                    let v = val.trim().to_lowercase();
+                    is_light = v == "light" || v == "website";
+                }
+            }
+        }
+    }
+    is_light
+}
+
+#[cfg(target_os = "macos")]
 unsafe fn create_card_view(x: f64, y: f64, w: f64, h: f64) -> id {
     let view: id = msg_send![class!(NSView), alloc];
     let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
@@ -1024,14 +1193,23 @@ unsafe fn create_card_view(x: f64, y: f64, w: f64, h: f64) -> id {
     let () = msg_send![view, setWantsLayer: YES];
 
     let layer: id = msg_send![view, layer];
-    // Deep Slate Card #131823
-    let card_bg = NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.075, 0.094, 0.137, 1.0);
+    let (card_bg, border_color) = if is_website_theme() {
+        // Website Paper #FFFDF9 + subtle ink border #1A1A1A
+        (
+            NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 1.000, 0.992, 0.976, 1.0),
+            NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.102, 0.102, 0.102, 0.16),
+        )
+    } else {
+        // Deep Slate Card #131823 + Slate Blue Border #1E293B
+        (
+            NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.075, 0.094, 0.137, 1.0),
+            NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.118, 0.161, 0.231, 0.85),
+        )
+    };
     let cg_color: id = msg_send![card_bg, CGColor];
     let () = msg_send![layer, setBackgroundColor: cg_color];
     let () = msg_send![layer, setCornerRadius: 10.0];
 
-    // Subtle 1px Slate Blue Border #1E293B (0.85 opacity)
-    let border_color = NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.118, 0.161, 0.231, 0.85);
     let cg_border: id = msg_send![border_color, CGColor];
     let () = msg_send![layer, setBorderColor: cg_border];
     let () = msg_send![layer, setBorderWidth: 1.0];
@@ -1041,18 +1219,28 @@ unsafe fn create_card_view(x: f64, y: f64, w: f64, h: f64) -> id {
 
 #[cfg(target_os = "macos")]
 unsafe fn create_section_header(text: &str, x: f64, y: f64) -> id {
-    let lbl = create_label(text, 10.5, true, x, y, 220.0, 16.0);
-    // Royal Blue #3B82F6
-    let blue_accent = NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.231, 0.510, 0.965, 1.0);
-    let () = msg_send![lbl, setTextColor: blue_accent];
+    let lbl = create_label(text, 10.5, true, x, y, 280.0, 16.0);
+    let accent = if is_website_theme() {
+        // Website Forest accent (#034F46) for Light mode section headers
+        NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.012, 0.310, 0.275, 1.0)
+    } else {
+        // Original Royal Blue (#3B82F6) for Dark mode section headers
+        NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.231, 0.510, 0.965, 1.0)
+    };
+    let () = msg_send![lbl, setTextColor: accent];
     lbl
 }
 
 #[cfg(target_os = "macos")]
 unsafe fn create_field_label(text: &str, x: f64, y: f64, w: f64) -> id {
     let lbl = create_label(text, 12.0, false, x, y, w, 20.0);
-    // Cool Soft White #F1F5F9
-    let text_color = NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.940, 0.960, 0.980, 1.0);
+    let text_color = if is_website_theme() {
+        // Website Ink #1A1A1A
+        NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.102, 0.102, 0.102, 1.0)
+    } else {
+        // Cool Soft White #F1F5F9
+        NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.940, 0.960, 0.980, 1.0)
+    };
     let () = msg_send![lbl, setTextColor: text_color];
     lbl
 }
@@ -1151,6 +1339,12 @@ unsafe fn create_text_field(initial: &str, placeholder: &str, x: f64, y: f64, w:
     let ph_str = NSString::alloc(nil).init_str(placeholder);
     let () = msg_send![tf, setPlaceholderString: ph_str];
 
+    // Keep long API keys cleanly scrollable on a single line instead of clipping
+    let cell: id = msg_send![tf, cell];
+    let () = msg_send![cell, setUsesSingleLineMode: YES];
+    let () = msg_send![cell, setScrollable: YES];
+    let () = msg_send![cell, setWraps: NO];
+
     let font_cls = class!(NSFont);
     let font: id = msg_send![font_cls, systemFontOfSize: 11.5];
     let () = msg_send![tf, setFont: font];
@@ -1238,4 +1432,376 @@ fn register_button_action<F: FnMut() + Send + 'static>(btn: id, callback: F) {
         let () = msg_send![btn, setTarget: target];
         let () = msg_send![btn, setAction: sel!(trigger:)];
     }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Copy, Clone)]
+struct ObjPtr(usize);
+#[cfg(target_os = "macos")]
+unsafe impl Send for ObjPtr {}
+#[cfg(target_os = "macos")]
+unsafe impl Sync for ObjPtr {}
+
+/// Shared 2-column table editor window for Personal Dictionary and Voice Snippets.
+#[cfg(target_os = "macos")]
+fn open_table_editor_window(
+    title: &str,
+    col1_label: &str,
+    col1_placeholder: &str,
+    col2_label: &str,
+    col2_placeholder: &str,
+    initial_rows: Vec<(String, String)>,
+    on_save: impl Fn(&[(String, String)]) -> Result<String, String> + Send + Sync + 'static,
+) {
+    use std::sync::Arc;
+
+    let title = title.to_string();
+    let col1_label = col1_label.to_string();
+    let col1_placeholder = col1_placeholder.to_string();
+    let col2_label = col2_label.to_string();
+    let col2_placeholder = col2_placeholder.to_string();
+    let on_save = Arc::new(on_save);
+
+    run_on_main_thread(move || unsafe {
+        let win_w = 500.0f64;
+        let win_h = 400.0f64;
+        let rect = NSRect::new(NSPoint::new(300.0, 260.0), NSSize::new(win_w, win_h));
+        let style = NSWindowStyleMask::NSTitledWindowMask
+            | NSWindowStyleMask::NSClosableWindowMask
+            | NSWindowStyleMask::NSMiniaturizableWindowMask;
+        let window: id = msg_send![class!(NSWindow), alloc];
+        let window = window.initWithContentRect_styleMask_backing_defer_(
+            rect,
+            style,
+            NSBackingStoreBuffered,
+            NO,
+        );
+        let () = msg_send![window, setTitle: NSString::alloc(nil).init_str(&title)];
+        let () = msg_send![window, setReleasedWhenClosed: NO];
+        let () = msg_send![window, center];
+
+        let is_light = is_website_theme();
+        let app_cls = class!(NSAppearance);
+        let appearance_name = if is_light {
+            "NSAppearanceNameAqua"
+        } else {
+            "NSAppearanceNameDarkAqua"
+        };
+        let appearance: id = msg_send![app_cls, appearanceNamed: NSString::alloc(nil).init_str(appearance_name)];
+        let () = msg_send![window, setAppearance: appearance];
+
+        let bg = if is_light {
+            NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 1.000, 1.000, 0.922, 1.0) // #FFFFEB ivory
+        } else {
+            NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.051, 0.067, 0.090, 1.0) // #0D1117 midnight
+        };
+        let () = msg_send![window, setBackgroundColor: bg];
+        let content: id = window.contentView();
+
+        let muted = if is_light {
+            NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.443, 0.443, 0.431, 1.0) // #71716E graphite
+        } else {
+            NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.62, 0.65, 0.72, 1.0)
+        };
+        let sky = if is_light {
+            NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.012, 0.310, 0.275, 1.0) // #034F46 forest
+        } else {
+            NSColor::colorWithCalibratedRed_green_blue_alpha_(nil, 0.45, 0.72, 1.0, 1.0)
+        };
+
+        // Column dimensions
+        let pad = 18.0f64;
+        let gap = 10.0f64;
+        let btn_w = 68.0f64;
+        let col1_w = 180.0f64;
+        let col2_x = pad + col1_w + gap;
+        let col2_w = win_w - pad - btn_w - gap - col2_x;
+        let btn_x = win_w - pad - btn_w;
+
+        // Top column headers
+        let h1 = create_label(&col1_label, 10.5, true, pad, win_h - 30.0, col1_w, 16.0);
+        let () = msg_send![h1, setTextColor: muted];
+        let () = msg_send![content, addSubview: h1];
+
+        let h2 = create_label(&col2_label, 10.5, true, col2_x, win_h - 30.0, col2_w, 16.0);
+        let () = msg_send![h2, setTextColor: muted];
+        let () = msg_send![content, addSubview: h2];
+
+        // Add-row input card at top
+        let add_card = create_card_view(pad - 6.0, win_h - 74.0, win_w - (pad - 6.0) * 2.0, 42.0);
+        let () = msg_send![content, addSubview: add_card];
+
+        let add_col1 = create_text_field("", &col1_placeholder, 6.0, 8.0, col1_w, 26.0);
+        let () = msg_send![add_card, addSubview: add_col1];
+
+        let add_col2 = create_text_field("", &col2_placeholder, col1_w + gap + 6.0, 8.0, col2_w, 26.0);
+        let () = msg_send![add_card, addSubview: add_col2];
+
+        let add_btn: id = msg_send![class!(NSButton), alloc];
+        let add_btn: id = msg_send![
+            add_btn,
+            initWithFrame: NSRect::new(NSPoint::new(btn_x - pad + 6.0, 6.0), NSSize::new(btn_w, 30.0))
+        ];
+        let () = msg_send![add_btn, setTitle: NSString::alloc(nil).init_str("+ Add")];
+        let () = msg_send![add_btn, setBezelStyle: 1isize];
+        let () = msg_send![add_card, addSubview: add_btn];
+
+        // Scrollable table area
+        let table_card = create_card_view(pad - 6.0, 56.0, win_w - (pad - 6.0) * 2.0, win_h - 142.0);
+        let () = msg_send![content, addSubview: table_card];
+
+        let scroll_w = win_w - (pad - 6.0) * 2.0 - 12.0;
+        let scroll_h = win_h - 154.0;
+        let scroll: id = msg_send![class!(NSScrollView), alloc];
+        let scroll: id = msg_send![scroll, initWithFrame: NSRect::new(NSPoint::new(6.0, 6.0), NSSize::new(scroll_w, scroll_h))];
+        let () = msg_send![scroll, setHasVerticalScroller: YES];
+        let () = msg_send![scroll, setDrawsBackground: NO];
+        let () = msg_send![scroll, setBorderType: 0isize];
+
+        let doc_view: id = msg_send![class!(NSView), alloc];
+        let doc_view: id = msg_send![doc_view, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(scroll_w, scroll_h))];
+        let () = msg_send![scroll, setDocumentView: doc_view];
+        let () = msg_send![table_card, addSubview: scroll];
+
+        // Footer status + Save button
+        let status_lbl = create_label("", 11.5, false, pad, 18.0, win_w - 150.0, 20.0);
+        let () = msg_send![status_lbl, setTextColor: sky];
+        let () = msg_send![content, addSubview: status_lbl];
+
+        let save_btn: id = msg_send![class!(NSButton), alloc];
+        let save_btn: id = msg_send![
+            save_btn,
+            initWithFrame: NSRect::new(NSPoint::new(win_w - pad - 96.0, 14.0), NSSize::new(96.0, 30.0))
+        ];
+        let () = msg_send![save_btn, setTitle: NSString::alloc(nil).init_str("Save")];
+        let () = msg_send![save_btn, setBezelStyle: 1isize];
+        let () = msg_send![content, addSubview: save_btn];
+
+        // Shared live table state
+        let rows_data: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(initial_rows));
+        let row_fields: Arc<Mutex<Vec<(ObjPtr, ObjPtr)>>> = Arc::new(Mutex::new(Vec::new()));
+        let doc_ptr = ObjPtr(doc_view as usize);
+        let status_ptr = ObjPtr(status_lbl as usize);
+        let add1_ptr = ObjPtr(add_col1 as usize);
+        let add2_ptr = ObjPtr(add_col2 as usize);
+
+        let muted_ptr = ObjPtr(muted as usize);
+        let rebuild_fn: Arc<dyn Fn() + Send + Sync> = {
+            let rows_data = rows_data.clone();
+            let row_fields = row_fields.clone();
+            let on_save = on_save.clone();
+            let holder: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>> = Arc::new(Mutex::new(None));
+            let holder_clone = holder.clone();
+            let f: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                let doc = doc_ptr.0 as id;
+                // Remove old subviews (reverse order works whether `subviews` is a snapshot or live array)
+                let subviews: id = msg_send![doc, subviews];
+                let count: usize = msg_send![subviews, count];
+                for idx in (0..count).rev() {
+                    let child: id = msg_send![subviews, objectAtIndex: idx];
+                    let () = msg_send![child, removeFromSuperview];
+                }
+                let data = rows_data.lock().clone();
+                let row_h = 34.0f64;
+                let total_h = ((data.len() as f64) * row_h + 12.0).max(scroll_h);
+                let () = msg_send![doc, setFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(scroll_w, total_h))];
+
+                let mut fields = Vec::with_capacity(data.len());
+                if data.is_empty() {
+                    let empty = create_label("No entries yet — add one above.", 12.0, false, 12.0, total_h - 42.0, scroll_w - 24.0, 22.0);
+                    let () = msg_send![empty, setTextColor: muted_ptr.0 as id];
+                    let () = msg_send![doc, addSubview: empty];
+                }
+                for (i, (c1, c2)) in data.iter().enumerate() {
+                    let y = total_h - ((i + 1) as f64) * row_h - 4.0;
+                    let f1 = create_text_field(c1, "", 0.0, y + 4.0, col1_w, 25.0);
+                    let () = msg_send![doc, addSubview: f1];
+
+                    let f2 = create_text_field(c2, "", col1_w + gap, y + 4.0, col2_w, 25.0);
+                    let () = msg_send![doc, addSubview: f2];
+
+                    let del_btn: id = msg_send![class!(NSButton), alloc];
+                    let del_btn: id = msg_send![
+                        del_btn,
+                        initWithFrame: NSRect::new(NSPoint::new(col1_w + gap + col2_w + gap, y + 3.0), NSSize::new(36.0, 27.0))
+                    ];
+                    let () = msg_send![del_btn, setTitle: NSString::alloc(nil).init_str("×")];
+                    let () = msg_send![del_btn, setBezelStyle: 1isize];
+                    let () = msg_send![doc, addSubview: del_btn];
+
+                    let rows_d = rows_data.clone();
+                    let on_s = on_save.clone();
+                    let holder_d = holder_clone.clone();
+                    let row_idx = i;
+                    register_button_action(del_btn, move || {
+                        let snapshot = {
+                            let mut guard = rows_d.lock();
+                            if row_idx < guard.len() {
+                                guard.remove(row_idx);
+                            }
+                            guard.clone()
+                        };
+                        let msg = match on_s(&snapshot) {
+                            Ok(ok) => ok,
+                            Err(e) => format!("Error: {e}"),
+                        };
+                        set_text(status_ptr.0 as id, &msg);
+                        if let Some(rf) = holder_d.lock().clone() {
+                            run_on_main_thread(move || rf());
+                        }
+                    });
+
+                    fields.push((ObjPtr(f1 as usize), ObjPtr(f2 as usize)));
+                }
+                *row_fields.lock() = fields;
+            });
+            *holder.lock() = Some(f.clone());
+            f
+        };
+
+        // Initial render
+        rebuild_fn();
+
+        // + Add button
+        {
+            let rows_a = rows_data.clone();
+            let fields_a = row_fields.clone();
+            let on_s = on_save.clone();
+            let rebuild_a = rebuild_fn.clone();
+            register_button_action(add_btn, move || {
+                let c1 = get_text(add1_ptr.0 as id);
+                let c2 = get_text(add2_ptr.0 as id);
+                if c1.is_empty() {
+                    set_text(status_ptr.0 as id, "Enter a value in the first column.");
+                    return;
+                }
+                // Sync inline edits first
+                let mut current: Vec<(String, String)> = fields_a
+                    .lock()
+                    .iter()
+                    .map(|(p1, p2)| (get_text(p1.0 as id), get_text(p2.0 as id)))
+                    .filter(|(a, _)| !a.is_empty())
+                    .collect();
+                current.push((c1, c2));
+                match on_s(&current) {
+                    Ok(ok) => {
+                        *rows_a.lock() = current;
+                        set_text(add1_ptr.0 as id, "");
+                        set_text(add2_ptr.0 as id, "");
+                        set_text(status_ptr.0 as id, &ok);
+                        let rb = rebuild_a.clone();
+                        run_on_main_thread(move || rb());
+                    }
+                    Err(e) => set_text(status_ptr.0 as id, &format!("Error: {e}")),
+                }
+            });
+        }
+
+        // Save button (commits inline edits to existing rows)
+        {
+            let rows_sv = rows_data.clone();
+            let fields_sv = row_fields.clone();
+            let on_s = on_save.clone();
+            let rebuild_sv = rebuild_fn.clone();
+            register_button_action(save_btn, move || {
+                let updated: Vec<(String, String)> = fields_sv
+                    .lock()
+                    .iter()
+                    .map(|(p1, p2)| (get_text(p1.0 as id), get_text(p2.0 as id)))
+                    .filter(|(a, _)| !a.is_empty())
+                    .collect();
+                match on_s(&updated) {
+                    Ok(ok) => {
+                        let count_changed = rows_sv.lock().len() != updated.len();
+                        *rows_sv.lock() = updated;
+                        set_text(status_ptr.0 as id, &ok);
+                        if count_changed {
+                            let rb = rebuild_sv.clone();
+                            run_on_main_thread(move || rb());
+                        }
+                    }
+                    Err(e) => set_text(status_ptr.0 as id, &format!("Error: {e}")),
+                }
+            });
+        }
+
+        let () = msg_send![window, makeKeyAndOrderFront: nil];
+        let app = NSApp();
+        let () = msg_send![app, activateIgnoringOtherApps: YES];
+    });
+}
+
+/// Opens a native 2-column table editor for ~/.config/keryx/dictionary.json
+#[cfg(target_os = "macos")]
+pub fn open_dictionary_window() {
+    let dict = crate::dictionary::Dictionary::load_default();
+    let mut rows: Vec<(String, String)> = dict
+        .words
+        .into_iter()
+        .map(|w| (w, String::new()))
+        .collect();
+    for c in dict.corrections {
+        rows.push((c.from, c.to));
+    }
+    open_table_editor_window(
+        "Keryx Personal Dictionary",
+        "WORD / MISHEARD",
+        "e.g. Kubernetes or kerix",
+        "CORRECTION (OPTIONAL)",
+        "e.g. Keryx",
+        rows,
+        |entries| {
+            let mut next = crate::dictionary::Dictionary::default();
+            for (c1, c2) in entries {
+                let a = c1.trim();
+                let b = c2.trim();
+                if a.is_empty() {
+                    continue;
+                }
+                if b.is_empty() {
+                    next.add_word(a);
+                } else {
+                    next.add_correction(a, b);
+                }
+            }
+            next.save_default()?;
+            Ok(format!(
+                "✓ Saved {} words, {} corrections",
+                next.words.len(),
+                next.corrections.len()
+            ))
+        },
+    );
+}
+
+/// Opens a native 2-column table editor for ~/.config/keryx/snippets.json
+#[cfg(target_os = "macos")]
+pub fn open_snippets_window() {
+    let snippets = crate::snippets::Snippets::load_default();
+    let rows: Vec<(String, String)> = snippets
+        .snippets
+        .into_iter()
+        .map(|s| (s.trigger, s.expansion.replace('\n', "\\n")))
+        .collect();
+    open_table_editor_window(
+        "Keryx Voice Snippets",
+        "SPOKEN CUE",
+        "e.g. my email",
+        "TEXT TO PASTE",
+        "e.g. you@example.com",
+        rows,
+        |entries| {
+            let mut next = crate::snippets::Snippets::default();
+            for (cue, text) in entries {
+                let c = cue.trim();
+                let t = text.trim().replace("\\n", "\n");
+                if c.is_empty() {
+                    continue;
+                }
+                next.add(c, &t)?;
+            }
+            next.save_default()?;
+            Ok(format!("✓ Saved {} snippets", next.snippets.len()))
+        },
+    );
 }
